@@ -23,9 +23,9 @@ class ThrottleResetMixin:
         super().setUp()
 
 
-def make_raffle(total=10, price=2000):
+def make_raffle(total=10, price=2000, slug="premio"):
     return Raffle.objects.create(
-        name="Premio", slug="premio", price_clp=price, total_tickets=total,
+        name="Premio", slug=slug, price_clp=price, total_tickets=total,
         status=Raffle.Status.ACTIVE, draw_date=timezone.now() + timedelta(days=7),
     )
 
@@ -371,42 +371,42 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
 
     # --- acceso
     def test_anonymous_and_non_staff_are_sent_to_login(self):
-        for url in ("mod-dashboard", "mod-payments", "mod-raffles", "mod-config"):
+        for url in ("mod:dashboard", "mod:payments", "mod:raffles", "mod:config"):
             res = self.client.get(reverse(url))
             self.assertEqual(res.status_code, 302)
             self.assertIn("/moderar/login/", res["Location"])
         self.client.login(username="juan", password="clave-segura-1")
-        self.assertEqual(self.client.get(reverse("mod-payments")).status_code, 302)
+        self.assertEqual(self.client.get(reverse("mod:payments")).status_code, 404)  # autenticado pero sin acceso
 
     def test_non_staff_cannot_log_in_and_staff_can(self):
-        res = self.client.post(reverse("mod-login"), {"username": "juan", "password": "clave-segura-1"})
+        res = self.client.post(reverse("mod:login"), {"username": "juan", "password": "clave-segura-1"})
         self.assertEqual(res.status_code, 200)  # vuelve al formulario con error
-        res = self.client.post(reverse("mod-login"), {"username": "mod", "password": "clave-segura-1"})
+        res = self.client.post(reverse("mod:login"), {"username": "mod", "password": "clave-segura-1"})
         self.assertRedirects(res, "/moderar/", fetch_redirect_response=False)
 
     def test_all_pages_render_for_staff(self):
         self.client.login(username="mod", password="clave-segura-1")
-        urls = [reverse(n) for n in ("mod-dashboard", "mod-payments", "mod-raffles", "mod-raffle-new",
-                                     "mod-accounts", "mod-account-new", "mod-config")]
-        urls += [reverse("mod-payment-detail", args=[self.payment.pk]),
-                 reverse("mod-raffle-detail", args=[self.raffle.pk]),
-                 reverse("mod-raffle-edit", args=[self.raffle.pk]),
-                 reverse("mod-raffle-export", args=[self.raffle.pk]),
-                 reverse("mod-payments") + "?estado=por_revisar&q=RIFA-1"]
+        urls = [reverse(n) for n in ("mod:dashboard", "mod:payments", "mod:raffles", "mod:raffle-new",
+                                     "mod:accounts", "mod:account-new", "mod:config")]
+        urls += [reverse("mod:payment-detail", args=[self.payment.pk]),
+                 reverse("mod:raffle-detail", args=[self.raffle.pk]),
+                 reverse("mod:raffle-edit", args=[self.raffle.pk]),
+                 reverse("mod:raffle-export", args=[self.raffle.pk]),
+                 reverse("mod:payments") + "?estado=por_revisar&q=RIFA-1"]
         for url in urls:
             self.assertEqual(self.client.get(url).status_code, 200, url)
 
     def test_moderators_page_is_superuser_only(self):
         self.client.login(username="mod", password="clave-segura-1")
-        self.assertEqual(self.client.get(reverse("mod-users")).status_code, 302)
+        self.assertEqual(self.client.get(reverse("mod:users")).status_code, 404)
         self.client.login(username="root", password="clave-segura-1")
-        self.assertEqual(self.client.get(reverse("mod-users")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("mod:users")).status_code, 200)
 
     # --- pagos y correo al comprador
     def test_confirm_from_panel_marks_paid_and_emails_buyer(self):
         self.client.login(username="mod", password="clave-segura-1")
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post(reverse("mod-payment-action", args=[self.payment.pk]), {"action": "confirm"})
+            self.client.post(reverse("mod:payment-action", args=[self.payment.pk]), {"action": "confirm"})
         self.payment.refresh_from_db()
         self.assertEqual(self.payment.status, Payment.Status.COMPLETED)
         self.assertEqual(self.payment.verified_by, self.staff)
@@ -419,7 +419,7 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
     def test_reject_from_panel_releases_and_emails_buyer(self):
         self.client.login(username="mod", password="clave-segura-1")
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post(reverse("mod-payment-action", args=[self.payment.pk]), {"action": "reject"})
+            self.client.post(reverse("mod:payment-action", args=[self.payment.pk]), {"action": "reject"})
         self.payment.refresh_from_db()
         self.assertEqual(self.payment.status, Payment.Status.FAILED)
         self.assertEqual(self.raffle.tickets.filter(status="available").count(), 10)
@@ -436,7 +436,7 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
 
     def test_get_does_not_change_state(self):
         self.client.login(username="mod", password="clave-segura-1")
-        res = self.client.get(reverse("mod-payment-action", args=[self.payment.pk]) + "?action=confirm")
+        res = self.client.get(reverse("mod:payment-action", args=[self.payment.pk]) + "?action=confirm")
         self.assertEqual(res.status_code, 405)
 
     def test_admin_email_links_to_moderation_panel(self):
@@ -451,7 +451,7 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
     # --- rifas / números
     def test_manual_sale_and_ranges(self):
         self.client.login(username="mod", password="clave-segura-1")
-        res = self.client.post(reverse("mod-manual-sale", args=[self.raffle.pk]), {
+        res = self.client.post(reverse("mod:manual-sale", args=[self.raffle.pk]), {
             "numbers": "5, 7-8", "buyer_name": "Ana", "buyer_phone": "+56911112222", "buyer_email": "", "notes": "efectivo"})
         self.assertEqual(res.status_code, 302)
         self.assertEqual(self.raffle.tickets.filter(status="paid").count(), 3)
@@ -459,24 +459,24 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
         self.assertEqual(sale.amount, 6000)
         self.assertEqual(sale.status, Payment.Status.COMPLETED)
         # un número ya reservado no se puede vender
-        self.client.post(reverse("mod-manual-sale", args=[self.raffle.pk]), {
+        self.client.post(reverse("mod:manual-sale", args=[self.raffle.pk]), {
             "numbers": "1", "buyer_name": "Beto", "buyer_phone": "+56933334444"})
         self.assertFalse(Payment.objects.filter(buyer_name="Beto").exists())
 
     def test_set_winner_random_and_manual(self):
         self.client.login(username="mod", password="clave-segura-1")
         self.payment.mark_completed()
-        self.client.post(reverse("mod-raffle-action", args=[self.raffle.pk]), {"action": "winner", "number": "2"})
+        self.client.post(reverse("mod:raffle-action", args=[self.raffle.pk]), {"action": "winner", "number": "2"})
         self.raffle.refresh_from_db()
         self.assertEqual(self.raffle.winner_ticket.number, 2)
         self.assertEqual(self.raffle.status, Raffle.Status.FINISHED)
-        self.client.post(reverse("mod-raffle-action", args=[self.raffle.pk]), {"action": "winner", "number": "9"})
+        self.client.post(reverse("mod:raffle-action", args=[self.raffle.pk]), {"action": "winner", "number": "9"})
         self.raffle.refresh_from_db()
         self.assertEqual(self.raffle.winner_ticket.number, 2)  # el 9 no está pagado: no cambia
 
     def test_block_unblock_and_release_ticket(self):
         self.client.login(username="mod", password="clave-segura-1")
-        url = lambda n: reverse("mod-ticket-action", args=[self.raffle.pk, n])  # noqa: E731
+        url = lambda n: reverse("mod:ticket-action", args=[self.raffle.pk, n])  # noqa: E731
         self.client.post(url(5), {"action": "block"})
         self.assertEqual(self.raffle.tickets.get(number=5).status, "cancelled")
         self.client.post(url(5), {"action": "unblock"})
@@ -488,17 +488,17 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
         self.client.login(username="mod", password="clave-segura-1")
         data = {"name": "Premio", "slug": "premio", "description": "", "organizer_name": "", "price_clp": 2000,
                 "total_tickets": 15, "status": "active", "draw_date": "2030-01-01T20:00"}
-        self.client.post(reverse("mod-raffle-edit", args=[self.raffle.pk]), data)
+        self.client.post(reverse("mod:raffle-edit", args=[self.raffle.pk]), data)
         self.assertEqual(self.raffle.tickets.count(), 15)
-        self.client.post(reverse("mod-raffle-edit", args=[self.raffle.pk]), {**data, "total_tickets": 12})
+        self.client.post(reverse("mod:raffle-edit", args=[self.raffle.pk]), {**data, "total_tickets": 12})
         self.assertEqual(self.raffle.tickets.count(), 12)
         # no se puede bajar por debajo de un número con comprador (el 2 está reservado)
-        self.client.post(reverse("mod-raffle-edit", args=[self.raffle.pk]), {**data, "total_tickets": 1})
+        self.client.post(reverse("mod:raffle-edit", args=[self.raffle.pk]), {**data, "total_tickets": 1})
         self.assertEqual(self.raffle.tickets.count(), 12)
 
     def test_create_raffle_autogenerates_slug_and_tickets(self):
         self.client.login(username="mod", password="clave-segura-1")
-        res = self.client.post(reverse("mod-raffle-new"), {
+        res = self.client.post(reverse("mod:raffle-new"), {
             "name": "Mi Gran Rifa", "slug": "", "description": "", "organizer_name": "María", "price_clp": 1000,
             "total_tickets": 5, "status": "active", "draw_date": "2030-01-01T20:00"})
         self.assertEqual(res.status_code, 302)
@@ -508,9 +508,269 @@ class ModerationPanelTests(ThrottleResetMixin, TestCase):
 
     def test_create_moderator_and_it_cannot_use_django_admin(self):
         self.client.login(username="root", password="clave-segura-1")
-        self.client.post(reverse("mod-user-new"), {"username": "nuevo", "first_name": "Nuevo", "email": "", "password": "otra-clave-123"})
+        self.client.post(reverse("mod:user-new"), {"username": "nuevo", "first_name": "Nuevo", "email": "", "password": "otra-clave-123", "can_chile": "on"})
         user = get_user_model().objects.get(username="nuevo")
         self.assertTrue(user.is_staff and not user.is_superuser)
         self.client.login(username="nuevo", password="otra-clave-123")
-        self.assertEqual(self.client.get(reverse("mod-dashboard")).status_code, 200)
-        self.assertEqual(self.client.get(reverse("mod-users")).status_code, 302)
+        self.assertEqual(self.client.get(reverse("mod:dashboard")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("mod:users")).status_code, 404)
+
+
+# ---------------------------------------------------------------------------
+# Mercado USDT (BEP20) y separación total entre mercados
+# ---------------------------------------------------------------------------
+from decimal import Decimal  # noqa: E402
+
+from raffles.models import CryptoWallet, Market, StaffProfile  # noqa: E402
+
+TX1 = "0x" + "a1" * 32
+TX2 = "0x" + "b2" * 32
+USDT_BUYER = {"buyer_name": "Carlos Pérez", "buyer_phone": "+53 5 123 4567", "buyer_email": "carlos@correo.com"}
+
+
+def make_usdt_raffle(total=10, price="2.50", slug="premio-usdt"):
+    wallet = CryptoWallet.objects.create(label="Principal", address="0x" + "ab" * 20)
+    raffle = Raffle.objects.create(
+        name="Premio USDT", slug=slug, market="usdt", price_usdt=Decimal(price), total_tickets=total,
+        status="active", draw_date=timezone.now() + timedelta(days=3),
+    )
+    raffle.wallets.add(wallet)
+    return raffle
+
+
+class UsdtMarketTests(ThrottleResetMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        from django.core import mail
+        self.mail = mail
+        self.usdt = make_usdt_raffle()
+        self.chile = make_raffle(total=5)
+        cfg = SiteConfiguration.load("usdt")
+        cfg.admin_notification_email = "cripto@correo.cl, otro@correo.cl"
+        cfg.save()
+
+    def reserve(self, nums=(1, 2), **extra):
+        return self.client.post(reverse("payment-reserve"), {
+            "raffle_id": self.usdt.id, "ticket_numbers": list(nums), **USDT_BUYER, **extra}, content_type="application/json")
+
+    def test_reserve_computes_usdt_amount_and_accepts_international_phone(self):
+        res = self.reserve()
+        self.assertEqual(res.status_code, 201, res.content)
+        data = res.json()
+        self.assertEqual(Decimal(data["amount_usdt"]), Decimal("5.00"))
+        self.assertEqual(data["amount"], 0)
+        self.assertEqual(data["market"], "usdt")
+        self.assertTrue(data["page_url"].startswith("/usdt/pago/"))
+        self.assertEqual(Payment.objects.get().buyer_phone, "+5351234567")
+
+    def test_chile_still_rejects_foreign_phone(self):
+        res = self.client.post(reverse("payment-reserve"), {
+            "raffle_id": self.chile.id, "ticket_numbers": [1], **USDT_BUYER}, content_type="application/json")
+        self.assertEqual(res.status_code, 400)
+
+    def test_txid_validation_and_uniqueness(self):
+        payment = Payment.objects.get(public_id=self.reserve().json()["public_id"])
+        url = reverse("payment-submit-proof", args=[payment.public_id])
+        bad = self.client.post(url, {"buyer_reference": "123456"}, content_type="application/json")
+        self.assertEqual(bad.status_code, 400)
+        ok = self.client.post(url, {"buyer_reference": f"https://bscscan.com/tx/{TX1.upper().replace('0X', '0x')}"}, content_type="application/json")
+        self.assertEqual(ok.status_code, 200, ok.content)
+        payment.refresh_from_db()
+        self.assertEqual(payment.tx_hash, TX1)
+        # el mismo TXID no sirve para otra compra
+        other = Payment.objects.get(public_id=self.reserve((3,)).json()["public_id"])
+        dup = self.client.post(reverse("payment-submit-proof", args=[other.public_id]), {"buyer_reference": TX1}, content_type="application/json")
+        self.assertEqual(dup.status_code, 409)
+
+    def test_proof_email_goes_to_usdt_recipients_with_usdt_panel_link(self):
+        payment = Payment.objects.get(public_id=self.reserve().json()["public_id"])
+        with self.captureOnCommitCallbacks(execute=True):
+            payment.submit_proof(TX1)
+        mails = [m for m in self.mail.outbox if m.to == ["cripto@correo.cl", "otro@correo.cl"]]
+        self.assertEqual(len(mails), 1)
+        self.assertIn(f"/usdt/moderar/pagos/{payment.pk}/", mails[0].body)
+        self.assertIn("bscscan.com/tx/" + TX1, mails[0].body)
+        self.assertIn("USDT", mails[0].subject)
+
+    def test_chile_admin_is_not_notified_about_usdt(self):
+        cfg = SiteConfiguration.load("cl")
+        cfg.admin_notification_email = "chile@correo.cl"
+        cfg.save()
+        payment = Payment.objects.get(public_id=self.reserve().json()["public_id"])
+        with self.captureOnCommitCallbacks(execute=True):
+            payment.submit_proof(TX1)
+        self.assertFalse([m for m in self.mail.outbox if "chile@correo.cl" in m.to])
+
+    def test_confirm_emails_buyer_in_usdt(self):
+        payment = Payment.objects.get(public_id=self.reserve().json()["public_id"])
+        payment.submit_proof(TX1)
+        with self.captureOnCommitCallbacks(execute=True):
+            payment.mark_completed()
+        buyer = [m for m in self.mail.outbox if m.to == ["carlos@correo.com"]]
+        self.assertEqual(len(buyer), 1)
+        self.assertIn("5.00 USDT", buyer[0].body)
+        self.assertIn(TX1, buyer[0].body)
+        self.assertNotIn("CLP", buyer[0].body)
+
+    def test_multiple_recipients_validation(self):
+        from raffles.services.notifications import parse_emails
+        self.assertEqual(parse_emails("a@x.cl, b@y.cl; A@x.cl"), ["a@x.cl", "b@y.cl"])
+        with self.assertRaises(ValueError):
+            parse_emails("a@x.cl, malo")
+        with self.assertRaises(ValueError):
+            parse_emails(",".join(f"u{i}@x.cl" for i in range(6)))
+
+
+class MarketIsolationTests(ThrottleResetMixin, TestCase):
+    """Lo de un mercado no se ve ni se puede abrir desde el otro."""
+
+    def setUp(self):
+        super().setUp()
+        User = get_user_model()
+        self.usdt = make_usdt_raffle()
+        self.chile = make_raffle(total=5, slug="rifa-chile")
+        self.cl_mod = User.objects.create_user("clmod", password="clave-segura-1", is_staff=True)  # sin perfil → solo Chile
+        self.us_mod = User.objects.create_user("usmod", password="clave-segura-1", is_staff=True)
+        StaffProfile.objects.create(user=self.us_mod, can_chile=False, can_usdt=True)
+        self.root = User.objects.create_superuser("root", "r@x.cl", "clave-segura-1")
+        res = self.client.post(reverse("payment-reserve"), {
+            "raffle_id": self.usdt.id, "ticket_numbers": [1], **USDT_BUYER}, content_type="application/json")
+        self.usdt_payment = Payment.objects.get(public_id=res.json()["public_id"])
+        res = self.client.post(reverse("payment-reserve"), {
+            "raffle_id": self.chile.id, "ticket_numbers": [1], **BUYER}, content_type="application/json")
+        self.chile_payment = Payment.objects.get(public_id=res.json()["public_id"])
+
+    def test_public_pages_do_not_cross_markets(self):
+        home = self.client.get("/").content.decode()
+        self.assertIn("/rifa/rifa-chile/", home)
+        self.assertNotIn("Premio USDT", home)
+        self.assertNotIn("/usdt/", home.replace('href="/usdt/moderar/"', ""))
+        self.assertNotIn("USDT", home)
+        usdt_home = self.client.get("/usdt/").content.decode()
+        self.assertIn("Premio USDT", usdt_home)
+        self.assertNotIn("/rifa/rifa-chile/", usdt_home)
+        self.assertNotIn("CLP", usdt_home)
+        self.assertNotIn("transfer", usdt_home.lower())
+        self.assertEqual(self.client.get(f"/rifa/{self.usdt.slug}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/usdt/rifa/{self.chile.slug}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/usdt/rifa/{self.usdt.slug}/").status_code, 200)
+        self.assertEqual(self.client.get(f"/pago/{self.usdt_payment.public_id}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/usdt/pago/{self.chile_payment.public_id}/").status_code, 404)
+        page = self.client.get(f"/usdt/pago/{self.usdt_payment.public_id}/").content.decode()
+        self.assertIn("BEP20", page)
+        self.assertIn(self.usdt.payment_wallets()[0].address, page)
+
+    def test_chile_payment_page_has_no_crypto(self):
+        page = self.client.get(f"/pago/{self.chile_payment.public_id}/").content.decode()
+        self.assertNotIn("BEP20", page)
+        self.assertNotIn("USDT", page)
+
+    def test_api_lists_are_scoped(self):
+        names = [r["slug"] for r in self.client.get("/api/raffles/").json()]
+        self.assertEqual(names, [self.chile.slug])
+        names = [r["slug"] for r in self.client.get("/api/raffles/?market=usdt").json()]
+        self.assertEqual(names, [self.usdt.slug])
+        self.assertEqual(self.client.get(f"/api/raffles/{self.usdt.slug}/").status_code, 404)
+
+    def test_chile_moderator_cannot_reach_usdt_panel_or_data(self):
+        self.client.login(username="clmod", password="clave-segura-1")
+        self.assertEqual(self.client.get("/moderar/").status_code, 200)
+        for url in ("/usdt/moderar/", "/usdt/moderar/pagos/", f"/usdt/moderar/pagos/{self.usdt_payment.pk}/",
+                    "/usdt/moderar/wallets/", "/usdt/moderar/configuracion/"):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
+        # ni usando el id del pago USDT dentro del panel de Chile
+        self.assertEqual(self.client.get(f"/moderar/pagos/{self.usdt_payment.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/moderar/rifas/{self.usdt.pk}/").status_code, 404)
+        res = self.client.post(f"/moderar/pagos/{self.usdt_payment.pk}/accion/", {"action": "confirm"})
+        self.assertEqual(res.status_code, 404)
+        self.usdt_payment.refresh_from_db()
+        self.assertEqual(self.usdt_payment.status, "pending")
+        # lo de Chile solo muestra Chile
+        listing = self.client.get("/moderar/pagos/").content.decode()
+        self.assertIn(self.chile_payment.reference_code, listing)
+        self.assertNotIn(self.usdt_payment.reference_code, listing)
+        self.assertNotIn("USDT", self.client.get("/moderar/").content.decode())
+        self.assertEqual(self.client.get("/moderar/wallets/").status_code, 404)
+
+    def test_usdt_moderator_cannot_reach_chile_panel(self):
+        self.client.login(username="usmod", password="clave-segura-1")
+        self.assertEqual(self.client.get("/usdt/moderar/").status_code, 200)
+        for url in ("/moderar/", "/moderar/pagos/", "/moderar/cuentas/", f"/moderar/pagos/{self.chile_payment.pk}/"):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
+        self.assertEqual(self.client.get("/usdt/cuentas/").status_code, 404)
+        self.assertEqual(self.client.get("/usdt/moderar/cuentas/").status_code, 404)  # cuentas bancarias no existen en USDT
+        listing = self.client.get("/usdt/moderar/pagos/").content.decode()
+        self.assertIn(self.usdt_payment.reference_code, listing)
+        self.assertNotIn(self.chile_payment.reference_code, listing)
+        self.assertNotIn("CLP", self.client.get("/usdt/moderar/").content.decode())
+
+    def test_login_is_per_panel(self):
+        res = self.client.post("/usdt/moderar/login/", {"username": "clmod", "password": "clave-segura-1"})
+        self.assertEqual(res.status_code, 200)  # no entra al panel USDT
+        self.assertNotIn("_auth_user_id", self.client.session)
+        res = self.client.post("/usdt/moderar/login/", {"username": "usmod", "password": "clave-segura-1"})
+        self.assertRedirects(res, "/usdt/moderar/", fetch_redirect_response=False)
+
+    def test_superuser_sees_both_and_switch_link(self):
+        self.client.login(username="root", password="clave-segura-1")
+        self.assertIn("/usdt/moderar/", self.client.get("/moderar/").content.decode())
+        self.assertIn("/moderar/", self.client.get("/usdt/moderar/").content.decode())
+        self.assertEqual(self.client.get("/moderar/moderadores/").status_code, 200)
+
+    def test_usdt_panel_confirm_flow_and_wallet_crud(self):
+        self.client.login(username="usmod", password="clave-segura-1")
+        self.usdt_payment.submit_proof(TX1)
+        detail = self.client.get(f"/usdt/moderar/pagos/{self.usdt_payment.pk}/").content.decode()
+        self.assertIn("bscscan.com/tx/" + TX1, detail)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(f"/usdt/moderar/pagos/{self.usdt_payment.pk}/accion/", {"action": "confirm"})
+        self.usdt_payment.refresh_from_db()
+        self.assertEqual(self.usdt_payment.status, "completed")
+        res = self.client.post("/usdt/moderar/wallets/nueva/", {"label": "Segunda", "address": "0x" + "cd" * 20, "is_active": "on", "sort_order": 1})
+        self.assertEqual(res.status_code, 302)
+        res = self.client.post("/usdt/moderar/wallets/nueva/", {"label": "Mala", "address": "0x123", "is_active": "on", "sort_order": 1})
+        self.assertEqual(res.status_code, 200)  # dirección inválida: vuelve al formulario
+
+    def test_raffles_created_in_a_panel_belong_to_that_market(self):
+        self.client.login(username="usmod", password="clave-segura-1")
+        wallet = CryptoWallet.objects.first()
+        res = self.client.post("/usdt/moderar/rifas/nueva/", {
+            "name": "Nueva cripto", "slug": "", "description": "", "organizer_name": "", "price_usdt": "1.25",
+            "total_tickets": 4, "status": "active", "draw_date": "2030-01-01T20:00", "wallets": [wallet.pk]})
+        self.assertEqual(res.status_code, 302, getattr(res, "content", b"")[:300])
+        raffle = Raffle.objects.get(name="Nueva cripto")
+        self.assertEqual(raffle.market, "usdt")
+        self.assertEqual(raffle.price_usdt, Decimal("1.25"))
+        self.assertEqual(raffle.tickets.count(), 4)
+
+    def test_manual_sale_usdt_amount(self):
+        self.client.login(username="usmod", password="clave-segura-1")
+        self.client.post(f"/usdt/moderar/rifas/{self.usdt.pk}/venta-manual/", {
+            "numbers": "5-6", "buyer_name": "Ana", "buyer_phone": "+5355555555"})
+        sale = Payment.objects.get(buyer_name="Ana")
+        self.assertEqual(sale.amount_usdt, Decimal("5.00"))
+        self.assertEqual(sale.status, "completed")
+
+    def test_config_is_independent_per_market(self):
+        self.client.login(username="root", password="clave-segura-1")
+        self.client.post("/usdt/moderar/configuracion/", {
+            "admin_notification_email": "solo-usdt@correo.cl", "contact_whatsapp": "", "promo_whatsapp": "",
+            "ticket_reservation_minutes": 45, "proof_review_hours": 12, "max_tickets_per_purchase": 8})
+        self.assertEqual(SiteConfiguration.load("usdt").admin_notification_email, "solo-usdt@correo.cl")
+        self.assertEqual(SiteConfiguration.load("usdt").max_tickets_per_purchase, 8)
+        self.assertNotEqual(SiteConfiguration.load("cl").admin_notification_email, "solo-usdt@correo.cl")
+        bad = self.client.post("/moderar/configuracion/", {
+            "admin_notification_email": "no-es-correo", "contact_whatsapp": "", "promo_whatsapp": "",
+            "ticket_reservation_minutes": 30, "proof_review_hours": 24, "max_tickets_per_purchase": 20})
+        self.assertEqual(bad.status_code, 200)  # correo inválido: no guarda
+
+    def test_moderator_markets_assignment(self):
+        self.client.login(username="root", password="clave-segura-1")
+        self.client.post(reverse("mod:user-new"), {
+            "username": "solousdt", "first_name": "X", "email": "", "password": "otra-clave-123", "can_usdt": "on"})
+        user = get_user_model().objects.get(username="solousdt")
+        from raffles.models import allowed_markets
+        self.assertEqual(allowed_markets(user), {"usdt"})
+        self.client.post(reverse("mod:user-action", args=[user.pk]), {"action": "markets", "can_chile": "on", "can_usdt": "on"})
+        user = get_user_model().objects.get(username="solousdt")
+        self.assertEqual(allowed_markets(user), {"cl", "usdt"})

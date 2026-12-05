@@ -24,7 +24,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import Payment, PaymentStateError, Raffle, SiteConfiguration, Ticket
+from .models import Market, Payment, PaymentStateError, Raffle, SiteConfiguration, Ticket
 from .serializers import (
     PaymentSerializer,
     RaffleSerializer,
@@ -43,14 +43,16 @@ class TicketsUnavailableError(Exception):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def list_active_raffles(request):
-    raffles = Raffle.objects.filter(status=Raffle.Status.ACTIVE)
+    """Rifas activas de UN mercado (por defecto Chile): /api/raffles/?market=usdt"""
+    market = request.query_params.get("market", Market.CHILE)
+    raffles = Raffle.objects.filter(status=Raffle.Status.ACTIVE, market=market)
     return Response(RaffleSerializer(raffles, many=True).data)
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def raffle_detail(request, slug):
-    raffle = get_object_or_404(Raffle, slug=slug)
+    raffle = get_object_or_404(Raffle, slug=slug, market=request.query_params.get("market", Market.CHILE))
     data = RaffleSerializer(raffle).data
     data["tickets"] = list(raffle.tickets.values("number", "status"))
     return Response(data)
@@ -62,6 +64,8 @@ class ReserveTicketsView(APIView):
 
         {"raffle_id": 1, "ticket_numbers": [12, 13], "buyer_name": "...",
          "buyer_phone": "+56912345678", "buyer_email": "opcional@correo.cl"}
+
+    El mercado (Chile/USDT) lo define la propia rifa: cambia la moneda del monto y el formato del teléfono.
 
     Dentro de UNA transacción: libera reservas vencidas, bloquea los números
     pedidos con select_for_update() (dos compradores nunca pueden obtener el
@@ -77,15 +81,16 @@ class ReserveTicketsView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        config = SiteConfiguration.load()
+        raffle = get_object_or_404(Raffle, pk=data["raffle_id"], status=Raffle.Status.ACTIVE)
+        config = SiteConfiguration.load(raffle.market)
         numbers = set(data["ticket_numbers"])
         if len(numbers) > config.max_tickets_per_purchase:
             return Response(
                 {"detail": f"Puedes comprar hasta {config.max_tickets_per_purchase} números por vez."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
-        raffle = get_object_or_404(Raffle, pk=data["raffle_id"], status=Raffle.Status.ACTIVE)
+        if raffle.is_usdt and not raffle.price_usdt:
+            return Response({"detail": "Esta rifa aún no tiene precio configurado."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             payment = self._reserve(
@@ -123,9 +128,13 @@ class ReserveTicketsView(APIView):
         for ticket in tickets:
             ticket.mark_reserved(buyer_name, buyer_phone, buyer_email, until=expires_at)
 
+        money = (
+            {"amount": 0, "amount_usdt": raffle.price_usdt * len(tickets)}
+            if raffle.is_usdt else {"amount": raffle.price_clp * len(tickets)}
+        )
         payment = Payment.objects.create(
             raffle=raffle,
-            amount=raffle.price_clp * len(tickets),
+            **money,
             buyer_name=buyer_name,
             buyer_phone=buyer_phone,
             buyer_email=buyer_email,
@@ -145,7 +154,7 @@ class SubmitPaymentProofView(APIView):
     def post(self, request, public_id):
         payment = get_object_or_404(Payment, public_id=public_id)
 
-        serializer = SubmitProofInputSerializer(data=request.data)
+        serializer = SubmitProofInputSerializer(data=request.data, context={"market": payment.raffle.market})
         serializer.is_valid(raise_exception=True)
 
         try:

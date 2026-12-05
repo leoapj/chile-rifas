@@ -1,0 +1,12 @@
+{% extends "moderar/base.html" %}{% block title %}Wallets{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Wallets USDT (BEP20)</h1><p class="sub">Las rifas sin wallet propia muestran las <b>generales</b> (las no asignadas a ninguna rifa). Asigna wallets a cada rifa desde «Editar rifa». Solo guarda direcciones públicas: nunca claves privadas.</p></div><a class="btn btn-pri" href="{% url 'mod:wallet-new' %}">+ Nueva wallet</a></div>
+<div class="tablewrap"><table><tr><th>Nombre</th><th>Dirección</th><th>Usada en</th><th>Visible</th><th></th></tr>
+{% for w in wallets %}<tr><td><b>{{ w.label }}</b></td><td><code style="word-break:break-all">{{ w.address }}</code></td>
+<td>{% for r in w.raffles.all %}{{ r.name }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="muted">General</span>{% endfor %}</td>
+<td><span class="badge {% if w.is_active %}b-active{% else %}b-draft{% endif %}">{% if w.is_active %}Sí{% else %}Oculta{% endif %}</span></td>
+<td class="right nowrap"><a class="btn btn-sm" href="{% url 'mod:wallet-edit' w.pk %}">Editar</a>
+<form class="inline" method="post" action="{% url 'mod:wallet-action' w.pk %}">{% csrf_token %}<button name="action" value="toggle" class="btn btn-sm">{% if w.is_active %}Ocultar{% else %}Mostrar{% endif %}</button>
+<button name="action" value="delete" class="btn btn-bad btn-sm" onclick="return confirm('¿Eliminar esta wallet?')">Eliminar</button></form></td></tr>
+{% empty %}<tr><td colspan="5" class="muted">Aún no hay wallets.</td></tr>{% endfor %}</table></div>
+{% endblock %}

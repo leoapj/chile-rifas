@@ -1,10 +1,10 @@
-{% extends "base.html" %}
+{% extends base_template %}
 {% load clp %}
 
-{% block title %}{{ raffle.name }} — Chile Raffle{% endblock %}
-{% block description %}Participa en la rifa «{{ raffle.name }}»: números desde ${{ raffle.price_clp|clp }}. Elige tu número y paga por transferencia.{% endblock %}
+{% block title %}{{ raffle.name }} — {{ brand }}{% endblock %}
+{% block description %}Participa en la rifa «{{ raffle.name }}»: números desde {{ raffle.price_short }}. Elige tu número y paga {% if is_usdt %}en USDT{% else %}por transferencia{% endif %}.{% endblock %}
 {% block og %}
-  <meta property="og:title" content="{{ raffle.name }} — Rifa desde ${{ raffle.price_clp|clp }} por número">
+  <meta property="og:title" content="{{ raffle.name }} — Rifa desde {{ raffle.price_short }} por número">
   <meta property="og:description" content="Quedan {{ raffle.tickets_available_count }} números. Sorteo el {{ raffle.draw_date|date:'d \d\e F' }}. Elige el tuyo.">
   <meta property="og:url" content="{{ page_url }}">
   {% if og_image %}<meta property="og:image" content="{{ og_image }}"><meta name="twitter:card" content="summary_large_image">{% endif %}
@@ -25,7 +25,7 @@
       {% if raffle.organizer_name %}<p class="organizer">Organiza: {{ raffle.organizer_name }}</p>{% endif %}
       <p style="color: var(--color-text-muted);">{{ raffle.description|linebreaksbr }}</p>
       <div class="detail-stats">
-        <div><span>Precio por número</span><strong>${{ raffle.price_clp|clp }}</strong></div>
+        <div><span>Precio por número</span><strong>{{ raffle.price_short }}</strong></div>
         <div><span>Sorteo</span><strong>{{ raffle.draw_date|date:"d M, H:i" }}</strong></div>
         <div><span>Vendido</span><strong>{{ raffle.percent_sold }}%</strong></div>
       </div>
@@ -81,8 +81,9 @@
     <button type="button" class="modal-close" id="close-checkout">&times;</button>
     <h3>Reserva tus números</h3>
     <p style="font-size: 0.85rem; color: var(--color-text-dark-muted);">
-      Quedarán reservados por {{ reservation_minutes }} minutos para que hagas la transferencia.
-      En el siguiente paso verás los datos bancarios.
+      {% if is_usdt %}Quedarán reservados por {{ reservation_minutes }} minutos para que envíes el pago.
+      En el siguiente paso verás la wallet y la red.{% else %}Quedarán reservados por {{ reservation_minutes }} minutos para que hagas la transferencia.
+      En el siguiente paso verás los datos bancarios.{% endif %}
     </p>
 
     <div class="form-error" id="checkout-error"></div>
@@ -93,15 +94,15 @@
         <input type="text" id="buyer_name" name="buyer_name" autocomplete="name" required>
       </div>
       <div class="field">
-        <label for="buyer_phone">Celular (WhatsApp)</label>
-        <input type="tel" id="buyer_phone" name="buyer_phone" autocomplete="tel" placeholder="+56 9 1234 5678" required>
+        <label for="buyer_phone">{% if is_usdt %}WhatsApp (con código de país){% else %}Celular (WhatsApp){% endif %}</label>
+        <input type="tel" id="buyer_phone" name="buyer_phone" autocomplete="tel" placeholder="{% if is_usdt %}+53 5 123 4567{% else %}+56 9 1234 5678{% endif %}" required>
       </div>
       <div class="field">
         <label for="buyer_email">Correo (opcional)</label>
         <input type="email" id="buyer_email" name="buyer_email" autocomplete="email">
       </div>
       <div class="modal-total" id="modal-total"></div>
-      <button type="submit" class="btn btn--primary btn--block" id="submit-checkout">Reservar y ver datos de transferencia</button>
+      <button type="submit" class="btn btn--primary btn--block" id="submit-checkout">{% if is_usdt %}Reservar y ver wallet de pago{% else %}Reservar y ver datos de transferencia{% endif %}</button>
     </form>
   </div>
 </div>
@@ -110,11 +111,13 @@
 {% block extra_head %}
 <script>
   const RAFFLE_ID = {{ raffle.id }};
-  const PRICE_CLP = {{ price_clp_js|safe }};
+  const PRICE_UNITS = {{ price_units_js|safe }};   // CLP enteros, o centavos de USDT
+  const MARKET = {{ market_js|safe }};
   const MAX_TICKETS = {{ max_tickets_js|safe }};
   const RESERVE_URL = "{% url 'payment-reserve' %}";
   const SHARE_TEXT = {{ share_text_js|safe }};
-  const clp = (n) => "$" + n.toLocaleString("es-CL");
+  const money = (units) => MARKET === "usdt" ? (units / 100).toFixed(2) + " USDT" : "$" + units.toLocaleString("es-CL");
+  const SUBMIT_LABEL = MARKET === "usdt" ? "Reservar y ver wallet de pago" : "Reservar y ver datos de transferencia";
 
   function getCookie(name) {
     const m = document.cookie.match(new RegExp("(^| )" + name + "=([^;]+)"));
@@ -136,7 +139,7 @@
     function refreshBar() {
       const n = selected.size;
       countLabel.textContent = n === 1 ? "1 número seleccionado" : `${n} números seleccionados`;
-      totalLabel.textContent = clp(n * PRICE_CLP);
+      totalLabel.textContent = money(n * PRICE_UNITS);
       bar.classList.toggle("is-visible", n > 0);
     }
 
@@ -160,7 +163,7 @@
 
     document.getElementById("open-checkout").addEventListener("click", () => {
       if (!selected.size) return;
-      modalTotal.textContent = `Total a transferir: ${clp(selected.size * PRICE_CLP)} (${selected.size} ${selected.size === 1 ? "número" : "números"})`;
+      modalTotal.textContent = `${MARKET === "usdt" ? "Total a pagar" : "Total a transferir"}: ${money(selected.size * PRICE_UNITS)} (${selected.size} ${selected.size === 1 ? "número" : "números"})`;
       modal.classList.add("is-open");
     });
     document.getElementById("close-checkout").addEventListener("click", () => modal.classList.remove("is-open"));
@@ -188,12 +191,12 @@
           const msg = data.detail || Object.values(data).flat().join(" ") || "No se pudo reservar.";
           throw new Error(msg);
         }
-        window.location.href = `/pago/${data.public_id}/`;
+        window.location.href = data.page_url;
       } catch (err) {
         errorBox.textContent = err.message;
         errorBox.classList.add("is-visible");
         submitBtn.disabled = false;
-        submitBtn.textContent = "Reservar y ver datos de transferencia";
+        submitBtn.textContent = SUBMIT_LABEL;
       }
     });
 

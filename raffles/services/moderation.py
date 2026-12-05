@@ -59,10 +59,14 @@ def manual_sale(*, raffle, numbers: list[int], name: str, phone: str, email: str
         raise ModerationError(f"Los números {busy} no están disponibles (están reservados, pagados o bloqueados).")
 
     now = timezone.now()
+    if raffle.is_usdt:
+        money = {"amount": 0, "amount_usdt": (raffle.price_usdt or 0) * len(tickets)}
+    else:
+        money = {"amount": raffle.price_clp * len(tickets)}
     payment = m.Payment.objects.create(
         raffle=raffle,
         status=m.Payment.Status.COMPLETED,
-        amount=raffle.price_clp * len(tickets),
+        **money,
         buyer_name=name,
         buyer_phone=phone,
         buyer_email=email,

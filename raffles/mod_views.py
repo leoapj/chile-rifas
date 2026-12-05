@@ -1,7 +1,16 @@
 """
-Panel de moderación (/moderar/): lo mismo que el Admin de Django, pero pensado para personas no técnicas.
+Panel de moderación: lo mismo que el Admin de Django, pero pensado para personas no técnicas.
 
-Acceso: solo usuarios con is_staff. Todas las acciones que cambian datos son POST (con CSRF).
+DOS paneles independientes sobre el mismo código, uno por mercado:
+    /moderar/        → mercado Chile (CLP, transferencias)
+    /usdt/moderar/   → mercado USDT (BEP20, wallets)
+
+Seguridad y separación:
+  - Solo entra personal (is_staff) con acceso a ESE mercado (ver models.allowed_markets). Quien no tiene acceso
+    recibe 404, como si el panel no existiera.
+  - Cada vista filtra siempre por el mercado del panel (request.market): un moderador nunca ve pagos, rifas, números,
+    cuentas ni totales del otro mercado, ni cambiando ids en la dirección.
+  - Todas las acciones que cambian datos son POST (con CSRF).
 La lógica delicada (confirmar, rechazar, bloquear filas) vive en models.py y services/; aquí solo se orquesta.
 """
 
@@ -11,23 +20,58 @@ import functools
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.contrib.auth.views import LoginView
+from django.contrib.auth.views import LoginView, redirect_to_login
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from . import mod_forms as forms
-from .models import BankAccount, Payment, PaymentStateError, Raffle, SiteConfiguration, Ticket
+from .models import (
+    BankAccount, CryptoWallet, Market, Payment, PaymentStateError, Raffle, SiteConfiguration, StaffProfile, Ticket,
+    allowed_markets,
+)
 from .services import moderation as svc
 from .services import notifications
 from .services.reservations import release_expired_reservations
 
 User = get_user_model()
+
+
+# ----------------------------------------------------------------------------- helpers
+def url_for(request, name, *args):
+    """URL de una página del MISMO panel (Chile o USDT) en el que está el usuario."""
+    return reverse(f"mod:{name}", args=args, current_app=request.resolver_match.namespace)
+
+
+def go(request, name, *args):
+    return redirect(url_for(request, name, *args))
+
+
+def _back(request, fallback, *args):
+    """Vuelve a la página de origen si es una dirección de panel; si no, a `fallback`."""
+    nxt = request.POST.get("next", "")
+    if nxt.startswith(("/moderar/", "/usdt/moderar/")):
+        return redirect(nxt)
+    return go(request, fallback, *args)
+
+
+def _raffles(request):
+    return Raffle.objects.filter(market=request.market)
+
+
+def _payments(request):
+    return Payment.objects.filter(raffle__market=request.market)
+
+
+def _sum(qs, request):
+    """Suma de dinero en la unidad del mercado (CLP enteros o USDT con decimales)."""
+    field = "amount_usdt" if request.market == Market.USDT else "amount"
+    return qs.aggregate(s=Sum(field))["s"] or 0
 
 
 # ----------------------------------------------------------------------------- acceso
@@ -36,17 +80,35 @@ class ModLoginView(LoginView):
     authentication_form = forms.StaffLoginForm
     redirect_authenticated_user = True
 
+    def dispatch(self, request, *args, **kwargs):
+        request.market = kwargs.get("market", Market.CHILE)
+        return super().dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["market"] = self.request.market
+        return kwargs
+
+    def get_default_redirect_url(self):
+        return url_for(self.request, "dashboard")
+
 
 def staff_required(view):
-    """Solo personal autorizado; los demás van al login."""
+    """
+    Exige personal con acceso a este panel. Anónimo → login del panel; autenticado sin acceso a este mercado → 404.
+    Quita el argumento `market` de la URL y lo deja en request.market.
+    """
 
     @functools.wraps(view)
     def wrapper(request, *args, **kwargs):
+        market = kwargs.pop("market", Market.CHILE)
+        request.market = market
         user = request.user
-        if not (user.is_authenticated and user.is_active and user.is_staff):
-            from django.contrib.auth.views import redirect_to_login
-
-            return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
+        if not user.is_authenticated:
+            login_url = url_for(request, "login")
+            return redirect_to_login(request.get_full_path(), login_url)
+        if market not in allowed_markets(user):
+            raise Http404()
         return view(request, *args, **kwargs)
 
     return wrapper
@@ -57,30 +119,47 @@ def superuser_required(view):
     @staff_required
     def wrapper(request, *args, **kwargs):
         if not request.user.is_superuser:
-            messages.error(request, "Solo el administrador principal puede gestionar moderadores.")
-            return redirect("mod-dashboard")
+            raise Http404()
         return view(request, *args, **kwargs)
 
     return wrapper
 
 
-def _back(request, fallback, *args):
-    """Vuelve a la página de origen si es segura; si no, a `fallback`."""
-    nxt = request.POST.get("next", "")
-    return redirect(nxt if nxt.startswith("/moderar/") else reverse(fallback, args=args))
+def usdt_only(view):
+    """Pantallas que solo existen en el panel USDT (wallets)."""
+
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if request.market != Market.USDT:
+            raise Http404()
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
+def chile_only(view):
+    """Pantallas que solo existen en el panel de Chile (cuentas bancarias)."""
+
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if request.market != Market.CHILE:
+            raise Http404()
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 # ----------------------------------------------------------------------------- inicio
 @staff_required
 def dashboard(request):
-    release_expired_reservations()
+    release_expired_reservations(request.market)
     now = timezone.now()
-    pending = Payment.objects.filter(status=Payment.Status.PENDING, expires_at__gt=now)
+    pending = _payments(request).filter(status=Payment.Status.PENDING, expires_at__gt=now)
     to_review = pending.filter(proof_submitted_at__isnull=False)
-    completed = Payment.objects.filter(status=Payment.Status.COMPLETED)
+    completed = _payments(request).filter(status=Payment.Status.COMPLETED)
     today = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
     raffles = list(
-        Raffle.objects.filter(status=Raffle.Status.ACTIVE)
+        _raffles(request).filter(status=Raffle.Status.ACTIVE)
         .annotate(paid_count=Count("tickets", filter=Q(tickets__status=Ticket.Status.PAID)),
                   reserved_count=Count("tickets", filter=Q(tickets__status=Ticket.Status.RESERVED)))
         .order_by("draw_date")
@@ -92,11 +171,11 @@ def dashboard(request):
         "to_review_count": to_review.count(),
         "no_proof_count": pending.filter(proof_submitted_at__isnull=True).count(),
         "completed_today": completed.filter(verified_at__gte=today).count(),
-        "revenue": completed.aggregate(s=Sum("amount"))["s"] or 0,
-        "revenue_today": completed.filter(verified_at__gte=today).aggregate(s=Sum("amount"))["s"] or 0,
-        "paid_tickets": Ticket.objects.filter(status=Ticket.Status.PAID).count(),
+        "revenue": _sum(completed, request),
+        "revenue_today": _sum(completed.filter(verified_at__gte=today), request),
+        "paid_tickets": Ticket.objects.filter(raffle__market=request.market, status=Ticket.Status.PAID).count(),
         "raffles": raffles,
-        "recent": Payment.objects.select_related("raffle").order_by("-created_at")[:8],
+        "recent": _payments(request).select_related("raffle").order_by("-created_at")[:8],
         "nav": "dashboard",
     })
 
@@ -104,14 +183,14 @@ def dashboard(request):
 @staff_required
 @require_POST
 def release_expired(request):
-    payments, tickets = release_expired_reservations()
+    payments, tickets = release_expired_reservations(request.market)
     messages.success(request, f"Reservas vencidas liberadas: {payments} pago(s), {tickets} número(s).")
-    return _back(request, "mod-dashboard")
+    return _back(request, "dashboard")
 
 
 # ----------------------------------------------------------------------------- pagos
 def _filtered_payments(request):
-    qs = Payment.objects.select_related("raffle").prefetch_related("tickets")
+    qs = _payments(request).select_related("raffle").prefetch_related("tickets")
     status = request.GET.get("estado", "")
     proof = request.GET.get("comprobante", "")
     raffle = request.GET.get("rifa", "")
@@ -129,7 +208,7 @@ def _filtered_payments(request):
     if q:
         code = q.upper().replace("RIFA-", "")
         cond = (Q(buyer_name__icontains=q) | Q(buyer_phone__icontains=q) | Q(buyer_email__icontains=q)
-                | Q(buyer_reference__icontains=q) | Q(raffle__name__icontains=q))
+                | Q(buyer_reference__icontains=q) | Q(raffle__name__icontains=q) | Q(tx_hash__icontains=q))
         if code.isdigit():
             cond |= Q(pk=int(code)) | Q(tickets__number=int(code))
         qs = qs.filter(cond).distinct()
@@ -138,12 +217,12 @@ def _filtered_payments(request):
 
 @staff_required
 def payment_list(request):
-    release_expired_reservations()
+    release_expired_reservations(request.market)
     page = Paginator(_filtered_payments(request), 25).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
     return render(request, "moderar/payments.html", {
-        "page": page, "raffles": Raffle.objects.all(), "querystring": params.urlencode(),
+        "page": page, "raffles": _raffles(request), "querystring": params.urlencode(),
         "f": {k: request.GET.get(k, "") for k in ("estado", "comprobante", "rifa", "q")},
         "statuses": Payment.Status.choices, "nav": "pagos",
     })
@@ -151,12 +230,12 @@ def payment_list(request):
 
 @staff_required
 def payment_detail(request, pk):
-    payment = get_object_or_404(Payment.objects.select_related("raffle", "verified_by"), pk=pk)
+    payment = get_object_or_404(_payments(request).select_related("raffle", "verified_by"), pk=pk)
     return render(request, "moderar/payment_detail.html", {
         "payment": payment,
         "tickets": payment.tickets.order_by("number"),
-        "accounts": payment.raffle.payment_accounts(),
-        "form": forms.PaymentEditForm(instance=payment),
+        "accounts": payment.raffle.payment_wallets() if request.market == Market.USDT else payment.raffle.payment_accounts(),
+        "form": forms.PaymentEditForm(instance=payment, market=request.market),
         "can_confirm": payment.status in (Payment.Status.PENDING, Payment.Status.EXPIRED),
         "can_reject": payment.status != Payment.Status.COMPLETED and payment.status != Payment.Status.FAILED,
         "nav": "pagos",
@@ -182,12 +261,12 @@ def _apply_payment_action(request, payment, action) -> bool:
 @staff_required
 @require_POST
 def payment_action(request, pk):
-    payment = get_object_or_404(Payment, pk=pk)
+    payment = get_object_or_404(_payments(request), pk=pk)
     action = request.POST.get("action")
     if action in ("confirm", "reject"):
         _apply_payment_action(request, payment, action)
     elif action == "save":
-        form = forms.PaymentEditForm(request.POST, instance=payment)
+        form = forms.PaymentEditForm(request.POST, instance=payment, market=request.market)
         if form.is_valid():
             form.save()
             messages.success(request, "Datos guardados.")
@@ -205,7 +284,7 @@ def payment_action(request, pk):
             messages.success(request, "Reserva extendida.")
         except (svc.ModerationError, ValueError) as exc:
             messages.warning(request, str(exc))
-    return _back(request, "mod-payment-detail", pk)
+    return _back(request, "payment-detail", pk)
 
 
 @staff_required
@@ -215,16 +294,16 @@ def payment_bulk(request):
     action = request.POST.get("action")
     if not ids or action not in ("confirm", "reject"):
         messages.warning(request, "Marca al menos un pago y elige una acción.")
-        return _back(request, "mod-payments")
-    done = sum(_apply_payment_action(request, p, action) for p in Payment.objects.filter(pk__in=ids).order_by("pk"))
+        return _back(request, "payments")
+    done = sum(_apply_payment_action(request, p, action) for p in _payments(request).filter(pk__in=ids).order_by("pk"))
     messages.info(request, f"{done} de {len(ids)} pago(s) procesados.")
-    return _back(request, "mod-payments")
+    return _back(request, "payments")
 
 
 # ----------------------------------------------------------------------------- rifas
 @staff_required
 def raffle_list(request):
-    raffles = Raffle.objects.annotate(
+    raffles = _raffles(request).annotate(
         paid_count=Count("tickets", filter=Q(tickets__status=Ticket.Status.PAID), distinct=True),
         reserved_count=Count("tickets", filter=Q(tickets__status=Ticket.Status.RESERVED), distinct=True),
     ).order_by("-created_at")
@@ -240,20 +319,21 @@ def raffle_list(request):
 
 @staff_required
 def raffle_form(request, pk=None):
-    raffle = get_object_or_404(Raffle, pk=pk) if pk else None
-    form = forms.RaffleForm(request.POST or None, request.FILES or None, instance=raffle)
+    raffle = get_object_or_404(_raffles(request), pk=pk) if pk else None
+    form = forms.RaffleForm(request.POST or None, request.FILES or None, instance=raffle, market=request.market)
     if request.method == "POST" and form.is_valid():
+        form.instance.market = request.market  # la rifa pertenece siempre al mercado del panel donde se crea
         saved = form.save()
         svc.sync_tickets(saved)
         messages.success(request, f"Rifa «{saved.name}» guardada.")
-        return redirect("mod-raffle-detail", saved.pk)
+        return go(request, "raffle-detail", saved.pk)
     return render(request, "moderar/raffle_form.html", {"form": form, "raffle": raffle, "nav": "rifas"})
 
 
 @staff_required
 def raffle_detail(request, pk):
-    release_expired_reservations()
-    raffle = get_object_or_404(Raffle.objects.select_related("winner_ticket"), pk=pk)
+    release_expired_reservations(request.market)
+    raffle = get_object_or_404(_raffles(request).select_related("winner_ticket"), pk=pk)
     tickets = raffle.tickets.order_by("number")
     q = request.GET.get("q", "").strip()
     status = request.GET.get("estado", "")
@@ -266,23 +346,23 @@ def raffle_detail(request, pk):
             cond |= Q(number=int(q))
         shown = shown.filter(cond)
     counts = {s: tickets.filter(status=s).count() for s in Ticket.Status.values}
-    revenue = raffle.payments.filter(status=Payment.Status.COMPLETED).aggregate(s=Sum("amount"))["s"] or 0
+    revenue = _sum(raffle.payments.filter(status=Payment.Status.COMPLETED), request)
     paid_payments = {t.pk: p for p in raffle.payments.filter(status__in=["completed", "pending"]).prefetch_related("tickets")
                      for t in p.tickets.all()}
     cells = [{"t": t, "payment": paid_payments.get(t.pk)} for t in shown]
     return render(request, "moderar/raffle_detail.html", {
         "raffle": raffle, "cells": cells, "counts": counts, "q": q, "estado": status,
-        "revenue": revenue, "commission": round(revenue * 0.10),
+        "revenue": revenue, "commission": revenue * 10 // 100 if request.market == Market.CHILE else round(float(revenue) * 0.10, 2),
         "sale_form": forms.ManualSaleForm(), "winner_form": forms.WinnerForm(),
-        "accounts": raffle.payment_accounts(), "nav": "rifas",
-        "ticket_statuses": Ticket.Status.choices,
+        "accounts": raffle.payment_wallets() if request.market == Market.USDT else raffle.payment_accounts(),
+        "nav": "rifas", "ticket_statuses": Ticket.Status.choices,
     })
 
 
 @staff_required
 @require_POST
 def raffle_action(request, pk):
-    raffle = get_object_or_404(Raffle, pk=pk)
+    raffle = get_object_or_404(_raffles(request), pk=pk)
     action = request.POST.get("action")
     if action in ("activate", "draft", "cancel", "finish"):
         raffle.status = {"activate": Raffle.Status.ACTIVE, "draft": Raffle.Status.DRAFT,
@@ -308,14 +388,14 @@ def raffle_action(request, pk):
             name = raffle.name
             raffle.delete()
             messages.success(request, f"Rifa «{name}» eliminada.")
-            return redirect("mod-raffles")
-    return _back(request, "mod-raffle-detail", pk)
+            return go(request, "raffles")
+    return _back(request, "raffle-detail", pk)
 
 
 @staff_required
 @require_POST
 def ticket_action(request, pk, number):
-    raffle = get_object_or_404(Raffle, pk=pk)
+    raffle = get_object_or_404(_raffles(request), pk=pk)
     ticket = get_object_or_404(Ticket, raffle=raffle, number=number)
     action = request.POST.get("action")
     if action == "release" and ticket.status == Ticket.Status.RESERVED:
@@ -331,17 +411,17 @@ def ticket_action(request, pk, number):
         messages.success(request, f"Número #{number} disponible otra vez.")
     else:
         messages.warning(request, "Esa acción no corresponde al estado actual del número.")
-    return _back(request, "mod-raffle-detail", pk)
+    return _back(request, "raffle-detail", pk)
 
 
 @staff_required
 @require_POST
 def manual_sale(request, pk):
-    raffle = get_object_or_404(Raffle, pk=pk)
+    raffle = get_object_or_404(_raffles(request), pk=pk)
     form = forms.ManualSaleForm(request.POST)
     if not form.is_valid():
         messages.error(request, "Revisa el formulario de venta manual: " + "; ".join(sum(form.errors.values(), [])))
-        return redirect("mod-raffle-detail", pk)
+        return go(request, "raffle-detail", pk)
     d = form.cleaned_data
     try:
         numbers = svc.parse_numbers(d["numbers"], raffle.total_tickets)
@@ -349,15 +429,15 @@ def manual_sale(request, pk):
                                   email=d["buyer_email"], notes=d["notes"], user=request.user)
     except svc.ModerationError as exc:
         messages.error(request, str(exc))
-        return redirect("mod-raffle-detail", pk)
+        return go(request, "raffle-detail", pk)
     messages.success(request, f"Venta manual registrada ({payment.reference_code}).")
-    return redirect("mod-payment-detail", payment.pk)
+    return go(request, "payment-detail", payment.pk)
 
 
 @staff_required
 def raffle_export(request, pk):
     """CSV con los números pagados (para el sorteo o para enviar al organizador)."""
-    raffle = get_object_or_404(Raffle, pk=pk)
+    raffle = get_object_or_404(_raffles(request), pk=pk)
     response = HttpResponse(content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = f'attachment; filename="{raffle.slug}-vendidos.csv"'
     response.write("﻿")  # para que Excel respete las tildes
@@ -369,25 +449,28 @@ def raffle_export(request, pk):
     return response
 
 
-# ----------------------------------------------------------------------------- cuentas bancarias
+# ----------------------------------------------------------------------------- cuentas bancarias (solo Chile)
 @staff_required
+@chile_only
 def account_list(request):
     return render(request, "moderar/accounts.html", {
         "accounts": BankAccount.objects.prefetch_related("raffles"), "nav": "cuentas"})
 
 
 @staff_required
+@chile_only
 def account_form(request, pk=None):
     account = get_object_or_404(BankAccount, pk=pk) if pk else None
     form = forms.BankAccountForm(request.POST or None, instance=account)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, "Cuenta guardada.")
-        return redirect("mod-accounts")
+        return go(request, "accounts")
     return render(request, "moderar/account_form.html", {"form": form, "account": account, "nav": "cuentas"})
 
 
 @staff_required
+@chile_only
 @require_POST
 def account_action(request, pk):
     account = get_object_or_404(BankAccount, pk=pk)
@@ -398,39 +481,87 @@ def account_action(request, pk):
     elif request.POST.get("action") == "delete":
         account.delete()
         messages.success(request, "Cuenta eliminada.")
-    return redirect("mod-accounts")
+    return go(request, "accounts")
+
+
+# ----------------------------------------------------------------------------- wallets (solo USDT)
+@staff_required
+@usdt_only
+def wallet_list(request):
+    return render(request, "moderar/wallets.html", {
+        "wallets": CryptoWallet.objects.prefetch_related("raffles"), "nav": "cuentas"})
+
+
+@staff_required
+@usdt_only
+def wallet_form(request, pk=None):
+    wallet = get_object_or_404(CryptoWallet, pk=pk) if pk else None
+    form = forms.WalletForm(request.POST or None, instance=wallet)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Wallet guardada.")
+        return go(request, "wallets")
+    return render(request, "moderar/wallet_form.html", {"form": form, "wallet": wallet, "nav": "cuentas"})
+
+
+@staff_required
+@usdt_only
+@require_POST
+def wallet_action(request, pk):
+    wallet = get_object_or_404(CryptoWallet, pk=pk)
+    if request.POST.get("action") == "toggle":
+        wallet.is_active = not wallet.is_active
+        wallet.save(update_fields=["is_active"])
+        messages.success(request, "Wallet " + ("activada." if wallet.is_active else "ocultada."))
+    elif request.POST.get("action") == "delete":
+        wallet.delete()
+        messages.success(request, "Wallet eliminada.")
+    return go(request, "wallets")
 
 
 # ----------------------------------------------------------------------------- configuración
 @staff_required
 def site_config(request):
-    config = SiteConfiguration.load()
+    config = SiteConfiguration.load(request.market)
     form = forms.SiteConfigForm(request.POST or None, instance=config)
     if request.method == "POST":
         if request.POST.get("action") == "test_email":
-            if not config.admin_notification_email:
+            try:
+                recipients = notifications.parse_emails(config.admin_notification_email)
+            except ValueError:
+                recipients = []
+            if not recipients:
                 messages.error(request, "Primero guarda un «Correo para avisos».")
             else:
                 try:
-                    send_mail("Prueba de Chile Raffle", "Si lees esto, el correo está bien configurado.",
-                              settings.DEFAULT_FROM_EMAIL, [config.admin_notification_email])
-                    messages.success(request, f"Correo de prueba enviado a {config.admin_notification_email}.")
+                    send_mail("Prueba de Rifas", "Si lees esto, el correo está bien configurado.",
+                              settings.DEFAULT_FROM_EMAIL, recipients)
+                    messages.success(request, f"Correo de prueba enviado a {', '.join(recipients)}.")
                 except Exception as exc:  # noqa: BLE001
                     messages.error(request, f"Falló el envío: {exc!r}")
-            return redirect("mod-config")
+            return go(request, "config")
         if form.is_valid():
             form.save()
             messages.success(request, "Configuración guardada.")
-            return redirect("mod-config")
+            return go(request, "config")
     return render(request, "moderar/config.html", {"form": form, "nav": "config"})
 
 
-# ----------------------------------------------------------------------------- moderadores
+# ----------------------------------------------------------------------------- moderadores (solo administrador principal)
+def _market_flags(user):
+    markets = allowed_markets(user)
+    return Market.CHILE.value in markets, Market.USDT.value in markets
+
+
 @superuser_required
 def user_list(request):
+    rows = []
+    for u in User.objects.filter(is_staff=True).order_by("-is_superuser", "username"):
+        chile, usdt = _market_flags(u)
+        rows.append({"u": u, "chile": chile, "usdt": usdt})
+    default = {"can_chile": request.market == Market.CHILE, "can_usdt": request.market == Market.USDT}
     return render(request, "moderar/users.html", {
-        "users": User.objects.filter(is_staff=True).order_by("-is_superuser", "username"),
-        "form": forms.ModeratorCreateForm(), "pw_form": forms.PasswordResetForm(), "nav": "usuarios"})
+        "rows": rows, "form": forms.ModeratorCreateForm(initial=default), "nav": "usuarios"})
 
 
 @superuser_required
@@ -439,10 +570,12 @@ def user_create(request):
     form = forms.ModeratorCreateForm(request.POST)
     if form.is_valid():
         user = form.save()
-        messages.success(request, f"Moderador «{user.username}» creado. Ya puede entrar en /moderar/.")
+        StaffProfile.objects.update_or_create(user=user, defaults={
+            "can_chile": form.cleaned_data["can_chile"], "can_usdt": form.cleaned_data["can_usdt"]})
+        messages.success(request, f"Moderador «{user.username}» creado.")
     else:
         messages.error(request, "No se pudo crear: " + "; ".join(sum(form.errors.values(), [])))
-    return redirect("mod-users")
+    return go(request, "users")
 
 
 @superuser_required
@@ -466,4 +599,8 @@ def user_action(request, pk):
             messages.success(request, f"Contraseña de {user.username} actualizada.")
         else:
             messages.error(request, "La contraseña debe tener al menos 8 caracteres.")
-    return redirect("mod-users")
+    elif request.POST.get("action") == "markets" and not user.is_superuser:
+        StaffProfile.objects.update_or_create(user=user, defaults={
+            "can_chile": "can_chile" in request.POST, "can_usdt": "can_usdt" in request.POST})
+        messages.success(request, f"Accesos de {user.username} actualizados.")
+    return go(request, "users")

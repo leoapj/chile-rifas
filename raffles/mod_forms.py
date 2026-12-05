@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import AuthenticationForm
 from django.utils.text import slugify
 
-from .models import BankAccount, Payment, Raffle, SiteConfiguration
+from .models import BankAccount, CryptoWallet, Market, Payment, Raffle, SiteConfiguration, allowed_markets
 
 User = get_user_model()
 
@@ -13,34 +13,65 @@ DT_WIDGET = forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-
 
 
 class StaffLoginForm(AuthenticationForm):
-    """Solo deja entrar a personal autorizado (is_staff)."""
+    """Solo deja entrar a personal con acceso a ESTE panel (sin decir nada del otro mercado)."""
+
+    def __init__(self, *args, market=Market.CHILE, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.market = market
 
     def confirm_login_allowed(self, user):
         super().confirm_login_allowed(user)
-        if not user.is_staff:
-            raise forms.ValidationError("Esta cuenta no tiene acceso al panel de moderación.", code="no_staff")
+        if self.market not in allowed_markets(user):
+            raise forms.ValidationError("Esta cuenta no tiene acceso a este panel.", code="no_access")
 
 
 class RaffleForm(forms.ModelForm):
+    """Formulario de rifa; muestra solo los campos del mercado del panel (Chile: CLP y cuentas; USDT: USDT y wallets)."""
+
     class Meta:
         model = Raffle
         fields = [
-            "name", "slug", "description", "image", "organizer_name", "bank_accounts",
-            "price_clp", "total_tickets", "status", "draw_date",
+            "name", "slug", "description", "image", "organizer_name", "bank_accounts", "wallets",
+            "price_clp", "price_usdt", "total_tickets", "status", "draw_date",
         ]
         widgets = {
             "bank_accounts": forms.CheckboxSelectMultiple,
+            "wallets": forms.CheckboxSelectMultiple,
             "description": forms.Textarea(attrs={"rows": 4}),
         }
         help_texts = {"slug": "Dirección de la rifa (se genera sola si lo dejas vacío)."}
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, market=Market.CHILE, **kwargs):
         super().__init__(*args, **kwargs)
+        self.market = market
+        if market == Market.USDT:
+            for name in ("bank_accounts", "price_clp"):
+                del self.fields[name]
+            self.fields["price_usdt"].required = True
+            self.fields["price_usdt"].min_value = 0.01
+            self.fields["wallets"].queryset = CryptoWallet.objects.all()
+            self.fields["wallets"].label_from_instance = lambda w: str(w)
+        else:
+            for name in ("wallets", "price_usdt"):
+                del self.fields[name]
+            self.fields["price_clp"].required = True
+            self.fields["bank_accounts"].queryset = BankAccount.objects.all()
+            self.fields["bank_accounts"].label_from_instance = lambda a: f"{a} — {a.holder_name}"
         self.fields["slug"].required = False
         self.fields["draw_date"].widget = DT_WIDGET
         self.fields["draw_date"].input_formats = ["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
-        self.fields["bank_accounts"].queryset = BankAccount.objects.all()
-        self.fields["bank_accounts"].label_from_instance = lambda a: f"{a} — {a.holder_name}"
+
+    def clean_price_usdt(self):
+        value = self.cleaned_data.get("price_usdt")
+        if value is not None and value <= 0:
+            raise forms.ValidationError("El precio debe ser mayor que 0.")
+        return value
+
+    def clean_price_clp(self):
+        value = self.cleaned_data.get("price_clp")
+        if value is not None and value < 1:
+            raise forms.ValidationError("El precio debe ser mayor que 0.")
+        return value
 
     def clean_slug(self):
         slug = self.cleaned_data.get("slug") or slugify(self.data.get("name", ""))[:170]
@@ -70,6 +101,15 @@ class BankAccountForm(forms.ModelForm):
                   "notification_email", "is_active", "sort_order"]
 
 
+class WalletForm(forms.ModelForm):
+    class Meta:
+        model = CryptoWallet
+        fields = ["label", "address", "is_active", "sort_order"]
+
+    def clean_address(self):
+        return self.cleaned_data["address"].strip()
+
+
 class SiteConfigForm(forms.ModelForm):
     class Meta:
         model = SiteConfiguration
@@ -85,6 +125,11 @@ class PaymentEditForm(forms.ModelForm):
         fields = ["buyer_name", "buyer_phone", "buyer_email", "buyer_reference", "admin_notes"]
         widgets = {"admin_notes": forms.Textarea(attrs={"rows": 3})}
 
+    def __init__(self, *args, market=Market.CHILE, **kwargs):
+        super().__init__(*args, **kwargs)
+        if market == Market.USDT:  # el TXID no se edita a mano: debe coincidir con el que validó el sistema
+            del self.fields["buyer_reference"]
+
 
 class ManualSaleForm(forms.Form):
     numbers = forms.CharField(label="Números", help_text="Ej. 5, 8, 20-25", max_length=500)
@@ -99,12 +144,22 @@ class WinnerForm(forms.Form):
 
 
 class ModeratorCreateForm(forms.ModelForm):
+    """Crea un moderador (staff sin permisos del Admin de Django) y elige a qué mercado(s) accede."""
+
+    can_chile = forms.BooleanField(label="Puede moderar Chile", required=False)
+    can_usdt = forms.BooleanField(label="Puede moderar USDT", required=False)
     password = forms.CharField(label="Contraseña", widget=forms.PasswordInput, min_length=8,
                                help_text="Mínimo 8 caracteres. Compártesela a la persona por un canal seguro.")
 
     class Meta:
         model = User
         fields = ["username", "first_name", "email"]
+
+    def clean(self):
+        data = super().clean()
+        if not data.get("can_chile") and not data.get("can_usdt"):
+            raise forms.ValidationError("Elige al menos un mercado.")
+        return data
 
     def save(self, commit=True):
         user = super().save(commit=False)

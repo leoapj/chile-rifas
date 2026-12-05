@@ -1,0 +1,33 @@
+{% load static %}<!DOCTYPE html>
+<html lang="es-CL">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Rifas USDT — Rifas con criptomonedas{% endblock %}</title>
+  <meta name="description" content="{% block description %}Compra números de rifas online y paga en USDT (red BEP20). Ves en vivo qué números quedan libres.{% endblock %}">
+  <meta name="theme-color" content="#0B0E11">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230B0E11'/%3E%3Cpath d='M10 22a4 4 0 0 0 0 8v4a4 4 0 0 0 0 8v2h44v-2a4 4 0 0 1 0-8v-4a4 4 0 0 1 0-8v-2H10z' fill='%23F0B90B'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%230B0E11'/%3E%3C/svg%3E">
+  <meta property="og:site_name" content="Rifas USDT">
+  <meta property="og:type" content="website">
+  {% block og %}<meta property="og:title" content="Rifas USDT — Rifas con criptomonedas"><meta property="og:description" content="Elige tu número, paga en USDT y participa del sorteo.">{% endblock %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+  <link rel="stylesheet" href="{% static 'css/usdt.css' %}">
+  {% block extra_head %}{% endblock %}
+</head>
+<body class="theme-usdt">
+  <header class="site-header">
+    <div class="container">
+      <a href="{% url 'usdt-home' %}" class="brand">Rifas USDT <span>₮ BEP20</span></a>
+      <nav><a href="{% url 'usdt-home' %}#rifas" class="btn btn--ghost">Ver rifas</a> <a href="{% url 'usdt-home' %}#publica" class="btn btn--ghost">Publica tu rifa</a>{% if 'usdt' in mod_markets %} <a href="/usdt/moderar/" class="btn btn--ghost" style="border:1px solid #F0B90B;color:#F0B90B">Moderar</a>{% endif %}</nav>
+    </div>
+  </header>
+
+  <main style="flex: 1;">{% block content %}{% endblock %}</main>
+
+  <footer class="site-footer">
+    <div class="container">Rifas USDT — precios en USDT. Pagos por la red BEP20 (BNB Smart Chain). · <a href="/usdt/moderar/" style="color:#F0B90B;font-weight:600">🔐 Acceso administradores</a></div>
+  </footer>
+</body>
+</html>

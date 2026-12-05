@@ -2,17 +2,24 @@
 
 from django.contrib import admin, messages
 
-from .models import BankAccount, Payment, PaymentStateError, Raffle, SiteConfiguration, Ticket
+from .models import (
+    BankAccount, CryptoWallet, Market, Payment, PaymentStateError, Raffle, SiteConfiguration, StaffProfile, Ticket,
+)
 
 
 @admin.register(SiteConfiguration)
 class SiteConfigurationAdmin(admin.ModelAdmin):
-    list_display = ("__str__", "admin_notification_email", "ticket_reservation_minutes", "proof_review_hours", "max_tickets_per_purchase")
+    list_display = ("__str__", "market", "admin_notification_email", "ticket_reservation_minutes", "proof_review_hours", "max_tickets_per_purchase")
 
     actions = ["send_test_email"]
 
+    def get_queryset(self, request):
+        for market in Market.values:  # asegura que existan las dos configuraciones (Chile y USDT)
+            SiteConfiguration.load(market)
+        return super().get_queryset(request)
+
     def has_add_permission(self, request):
-        return not SiteConfiguration.objects.exists()
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -23,21 +30,27 @@ class SiteConfigurationAdmin(admin.ModelAdmin):
         from django.conf import settings
         from django.core.mail import send_mail
 
+        from .services.notifications import parse_emails
+
         config = queryset.first()
-        if not config or not config.admin_notification_email:
-            self.message_user(request, "Primero escribe un «Correo para avisos» y guarda.", level=messages.ERROR)
+        try:
+            recipients = parse_emails(config.admin_notification_email) if config else []
+        except ValueError:
+            recipients = []
+        if not recipients:
+            self.message_user(request, "Primero escribe un «Correo para avisos» válido y guarda.", level=messages.ERROR)
             return
         backend = settings.EMAIL_BACKEND.rsplit(".", 2)[-2]
         try:
             send_mail("Prueba de Chile Raffle", "Si lees esto, el correo está bien configurado.",
-                      settings.DEFAULT_FROM_EMAIL, [config.admin_notification_email])
+                      settings.DEFAULT_FROM_EMAIL, recipients)
         except Exception as exc:  # noqa: BLE001
             self.message_user(request, f"Falló el envío ({backend}): {exc!r}", level=messages.ERROR)
             return
         if backend == "console":
             self.message_user(request, "El correo NO salió: el servidor no tiene un backend de correo real. Revisa tu settings.", level=messages.WARNING)
         else:
-            self.message_user(request, f"Enviado a {config.admin_notification_email} ({backend}). Revisa tu bandeja y spam.")
+            self.message_user(request, f"Enviado a {', '.join(recipients)} ({backend}). Revisa tu bandeja y spam.")
 
 
 @admin.register(BankAccount)
@@ -51,15 +64,34 @@ class BankAccountAdmin(admin.ModelAdmin):
         return names or "General (todas las rifas sin cuenta propia)"
 
 
+@admin.register(CryptoWallet)
+class CryptoWalletAdmin(admin.ModelAdmin):
+    list_display = ("label", "address", "is_active", "sort_order")
+    list_editable = ("is_active", "sort_order")
+
+
+@admin.register(StaffProfile)
+class StaffProfileAdmin(admin.ModelAdmin):
+    """A qué panel(es) puede entrar cada moderador. (Los superusuarios entran siempre a ambos.)"""
+
+    list_display = ("user", "can_chile", "can_usdt")
+    list_editable = ("can_chile", "can_usdt")
+
+
 @admin.register(Raffle)
 class RaffleAdmin(admin.ModelAdmin):
-    list_display = ("name", "organizer_name", "price_clp", "status", "total_tickets", "tickets_sold_count", "draw_date")
-    list_filter = ("status",)
-    filter_horizontal = ("bank_accounts",)
+    list_display = ("name", "market", "organizer_name", "price_short", "status", "total_tickets", "tickets_sold_count", "draw_date")
+    list_filter = ("market", "status")
+    filter_horizontal = ("bank_accounts", "wallets")
     search_fields = ("name", "slug")
     prepopulated_fields = {"slug": ("name",)}
     readonly_fields = ("created_at", "updated_at")
     actions = ["generate_missing_tickets"]
+
+    def save_model(self, request, obj, form, change):
+        if not change:
+            obj.market = request.GET.get("market", obj.market)  # /admin/raffles/raffle/add/?market=usdt
+        super().save_model(request, obj, form, change)
 
     @admin.action(description="Generar números faltantes")
     def generate_missing_tickets(self, request, queryset):
@@ -103,13 +135,13 @@ class PaymentAdmin(admin.ModelAdmin):
     """
 
     list_display = (
-        "reference_code", "raffle", "amount", "buyer_name", "buyer_phone",
+        "reference_code", "raffle", "amount_display", "buyer_name", "buyer_phone",
         "status", "buyer_reference", "proof_submitted_at", "expires_at",
     )
-    list_filter = ("status", ProofFilter, "raffle")
+    list_filter = ("raffle__market", "status", ProofFilter, "raffle")
     search_fields = ("buyer_name", "buyer_phone", "buyer_email", "buyer_reference")
     readonly_fields = (
-        "public_id", "raffle", "tickets", "amount", "buyer_name", "buyer_phone", "buyer_email",
+        "public_id", "raffle", "tickets", "amount", "amount_usdt", "tx_hash", "buyer_name", "buyer_phone", "buyer_email",
         "buyer_reference", "proof_submitted_at", "verified_by", "verified_at", "created_at", "updated_at", "expires_at",
     )
     actions = ["confirm_payments", "reject_payments"]

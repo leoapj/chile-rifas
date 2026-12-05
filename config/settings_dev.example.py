@@ -27,7 +27,12 @@ os.environ["DEBUG"] = "True"
 os.environ["SECRET_KEY"] = "dev-clave-solo-para-mi-computador"
 os.environ["DATABASE_URL"] = f"postgres://{quote(DB_USER)}:{quote(DB_PASSWORD)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 os.environ["EMAIL_HOST_PASSWORD"] = EMAIL_PASSWORD
+os.environ["SITE_URL"] = "http://127.0.0.1:8000"  # enlaces dentro de los correos
 os.environ["BREVO_API_KEY"] = ""      # en local se usa Gmail (vacío evita que .env.production lo reponga)
 os.environ["CLOUDINARY_URL"] = ""     # en local las fotos van a la carpeta media/
 
 from .settings import *  # noqa: E402,F401,F403
+
+# Hosts locales fijos: ignoran cualquier ALLOWED_HOSTS que venga del entorno o de .env.production.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"]
+CSRF_TRUSTED_ORIGINS = ["http://localhost:8000", "http://127.0.0.1:8000"]

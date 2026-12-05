@@ -46,3 +46,23 @@ Guía completa y gratuita (Render + Neon + Brevo + Cloudinary + UptimeRobot): **
 ## Notas
 - Las rifas ya sorteadas se muestran en «Sorteos realizados» cuando marcas la rifa como *Finalizada* y eliges el *ticket ganador*.
 - **Legal:** las rifas en Chile suelen requerir autorización (p. ej. Gobernación Provincial). Revísalo antes de cobrar.
+
+---
+
+## Mercado USDT (BEP20) — `/usdt/`
+
+Mismo proyecto y mismo despliegue, pero con una experiencia totalmente separada del mercado Chile.
+
+| | Chile (CLP) | USDT |
+|---|---|---|
+| Sitio público | `/` | `/usdt/` |
+| Panel de moderación | `/moderar/` | `/usdt/moderar/` |
+| Pago | Transferencia bancaria | Envío USDT por red BEP20 + TXID |
+| Configuración/avisos | Admin > Configuración del sitio (Chile) | Ídem (fila USDT, correo de avisos propio) |
+
+- **Separación**: cada rifa pertenece a un mercado; un moderador de Chile no ve nada de USDT (recibe 404) y viceversa. El superusuario ve ambos paneles (enlace «Panel Chile / Panel USDT»).
+- **Moderadores**: en `Moderadores` se elige a qué mercado(s) acceden. Los existentes quedan solo en Chile.
+- **Wallets**: en `/usdt/moderar/wallets/` se cargan direcciones públicas BEP20 (nunca claves privadas) y se asignan a cada rifa.
+- **Verificación**: el comprador pega el TXID (o el enlace de BscScan); es único (no se reutiliza). El moderador lo revisa en BscScan y confirma o rechaza.
+- **Correos**: salen del mismo remitente; «Correo para avisos» admite hasta 5 correos separados por coma, por mercado.
+- **Migración**: `0006_markets_usdt` se aplica sola en cada deploy (`build.sh`).

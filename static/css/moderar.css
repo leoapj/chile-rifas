@@ -59,3 +59,4 @@ dialog{border:none;border-radius:12px;padding:20px;max-width:420px;width:92%;box
 details summary{cursor:pointer;font-weight:600}
 @media(max-width:640px){.kv{grid-template-columns:1fr}.mod-nav a{padding:10px}h1{font-size:21px}}
 .badge{align-self:flex-start}
+.mod-usdt .mod-top{background:#0B0E11}.mod-usdt .mod-brand span,.mod-usdt .mod-nav a.on{color:#F0B90B}.mod-usdt .mod-nav a.on{border-color:#F0B90B}

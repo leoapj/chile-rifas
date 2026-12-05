@@ -1,16 +1,25 @@
-{% extends "base.html" %}
+{% extends base_template %}
 {% load clp %}
 
 {% block content %}
 <section class="landing-hero">
   <div class="container landing-hero__grid">
     <div class="landing-hero__copy">
+      {% if is_usdt %}
+      <p class="landing-hero__kicker">Rifas con criptomonedas</p>
+      <h1>Elige tu número.<br>Paga en USDT.<br>Y a esperar el sorteo.</h1>
+      <p class="lead">
+        Ves en tiempo real qué números están libres, reservas los tuyos y pagas en USDT por la red BEP20
+        desde tu wallet o tu exchange. Sin cuentas ni registros.
+      </p>
+      {% else %}
       <p class="landing-hero__kicker">Rifas online en Chile</p>
       <h1>Elige tu número.<br>Transfiere.<br>Y a esperar el sorteo.</h1>
       <p class="lead">
         Ves en tiempo real qué números están libres, reservas los tuyos y pagas con una
         transferencia desde la app de tu banco. Sin cuentas, sin tarjetas, sin complicaciones.
       </p>
+      {% endif %}
       <div class="landing-hero__actions">
         <a href="#rifas" class="btn btn--gold btn--lg">Ver rifas activas</a>
         <a href="#como-funciona" class="btn btn--ghost btn--lg">Cómo comprar</a>
@@ -21,7 +30,7 @@
     </div>
 
     {% if featured %}
-    <a href="{% url 'raffle-detail-page' featured.slug %}" class="big-ticket" aria-label="Ver la rifa {{ featured.name }}">
+    <a href="{{ featured.get_absolute_url }}" class="big-ticket" aria-label="Ver la rifa {{ featured.name }}">
       <span class="big-ticket__flag">Próximo sorteo · {{ featured.draw_date|date:"d \d\e F" }}
         <b class="big-ticket__count" data-draw="{{ featured.draw_date|date:'c' }}"></b></span>
       {% if featured.image %}
@@ -41,7 +50,7 @@
       </div>
       <div class="big-ticket__perforation"></div>
       <div class="big-ticket__footer">
-        <div class="big-ticket__price">${{ featured.price_clp|clp }}<small>por número</small></div>
+        <div class="big-ticket__price">{{ featured.price_short }}<small>por número</small></div>
         <div class="big-ticket__left"><strong>{{ featured.available }}</strong><small>libres de {{ featured.total_tickets }}</small></div>
         <span class="btn btn--primary">Elegir números</span>
       </div>
@@ -59,7 +68,7 @@
   {% if raffles %}
   <div class="ticket-grid">
     {% for raffle in raffles %}
-    <a href="{% url 'raffle-detail-page' raffle.slug %}" class="ticket-stub">
+    <a href="{{ raffle.get_absolute_url }}" class="ticket-stub">
       {% if raffle.almost_out %}<span class="ticket-stub__ribbon">¡Quedan pocos!</span>{% endif %}
       {% if raffle.image %}
         <img src="{{ raffle.image.url }}" alt="{{ raffle.name }}" class="ticket-stub__image" loading="lazy">
@@ -79,7 +88,7 @@
       </div>
       <div class="ticket-stub__perforation"></div>
       <div class="ticket-stub__footer">
-        <div class="ticket-stub__price">${{ raffle.price_clp|clp }}<small>CLP por número</small></div>
+        <div class="ticket-stub__price">{{ raffle.price_short }}<small>{% if is_usdt %}por número{% else %}CLP por número{% endif %}</small></div>
         <span class="btn btn--primary">Ver números</span>
       </div>
     </a>
@@ -97,16 +106,23 @@
   <div class="section-head"><h2>Cómo comprar</h2><p>Toma menos de dos minutos</p></div>
   <ol class="steps">
     <li><h3>Elige tus números</h3><p>Toca los que quieras en el tablero. Los reservados y vendidos aparecen marcados.</p></li>
+    {% if is_usdt %}
+    <li><h3>Reserva y paga</h3><p>Te mostramos la wallet, la red (BEP20) y el monto exacto en USDT.</p></li>
+    <li><h3>Envía el TXID</h3><p>Pega el hash de tu transacción. Tus números quedan guardados mientras la verificamos en la blockchain.</p></li>
+    <li><h3>Listo, estás dentro</h3><p>Cuando confirmamos el abono, tus números pasan a "vendido" y quedas participando en el sorteo.</p></li>
+    {% else %}
     <li><h3>Reserva y transfiere</h3><p>Te mostramos la cuenta, el monto exacto y un código único para poner en el comentario de la transferencia.</p></li>
     <li><h3>Avísanos</h3><p>Ingresa el N° de operación de tu comprobante. Tus números quedan guardados mientras verificamos.</p></li>
     <li><h3>Listo, estás dentro</h3><p>Cuando confirmamos el abono, tus números pasan a "vendido" y quedas participando en el sorteo.</p></li>
+    {% endif %}
   </ol>
 </section>
 
 <section class="container section">
   <ul class="trust">
-    <li><strong>Código único por compra</strong><span>Cada pago tiene su propio código, así nunca se pierde una transferencia.</span></li>
-    <li><strong>Reserva sin apuro</strong><span>Tus números quedan apartados mientras haces la transferencia.</span></li>
+    {% if is_usdt %}<li><strong>Verificado en la blockchain</strong><span>Cada pago se confirma con su TXID, que no puede usarse dos veces.</span></li>
+    {% else %}<li><strong>Código único por compra</strong><span>Cada pago tiene su propio código, así nunca se pierde una transferencia.</span></li>{% endif %}
+    <li><strong>Reserva sin apuro</strong><span>Tus números quedan apartados mientras haces {% if is_usdt %}el pago{% else %}la transferencia{% endif %}.</span></li>
     <li><strong>Tablero en vivo</strong><span>Ves al instante qué números siguen libres.</span></li>
   </ul>
 </section>
@@ -125,16 +141,27 @@
 <section class="container section" id="preguntas">
   <div class="section-head"><h2>Preguntas frecuentes</h2></div>
   <div class="faq">
+    {% if is_usdt %}
+    <details><summary>¿Qué red debo usar?</summary>
+      <p>Solo <strong>BEP20 (BNB Smart Chain)</strong>. Si envías por otra red (por ejemplo TRC20 o ERC20), los fondos pueden perderse y no podremos recuperarlos.</p></details>
+    <details><summary>¿Cómo sé que mi pago fue recibido?</summary>
+      <p>Después de enviar, pega el TXID en tu página de pago. Cuando verificamos el abono pasa a «Pagado» y tus números quedan asegurados. Guarda el enlace de esa página.</p></details>
+    <details><summary>¿Quién paga la comisión de red?</summary>
+      <p>Quien envía. Asegúrate de que a la wallet lleguen <strong>exactamente</strong> los USDT indicados, sin descontar comisiones.</p></details>
+    <details><summary>¿Cuánto tiempo tengo para pagar?</summary>
+      <p>Tus números quedan reservados {{ config.ticket_reservation_minutes }} minutos. Si avisas con tu TXID, la reserva se extiende hasta {{ config.proof_review_hours }} horas mientras verificamos.</p></details>
+    {% else %}
     <details><summary>¿Cómo sé que mi pago fue recibido?</summary>
       <p>Después de transferir, tu página de pago muestra el estado. Cuando verificamos el abono pasa a «Pagado» y tus números quedan asegurados. Guarda el enlace de esa página.</p></details>
     <details><summary>¿Cuánto tiempo tengo para transferir?</summary>
       <p>Tus números quedan reservados {{ config.ticket_reservation_minutes }} minutos. Si avisas con tu N° de operación, la reserva se extiende hasta {{ config.proof_review_hours }} horas mientras verificamos.</p></details>
     <details><summary>Transferí, pero se me venció el tiempo. ¿Qué hago?</summary>
       <p>Escríbenos por WhatsApp con tu código (por ejemplo RIFA-00042). Si tus números siguen libres, los confirmamos.</p></details>
+    {% endif %}
     <details><summary>¿Puedo comprar varios números?</summary>
-      <p>Sí, hasta {{ config.max_tickets_per_purchase }} por compra y con una sola transferencia por el total.</p></details>
+      <p>Sí, hasta {{ config.max_tickets_per_purchase }} por compra y con {% if is_usdt %}un solo envío{% else %}una sola transferencia{% endif %} por el total.</p></details>
     <details><summary>¿Cómo publico mi propia rifa?</summary>
-      <p>Escríbenos por WhatsApp (botón más abajo). Revisamos tu rifa, la publicamos y configuramos tu cuenta para recibir las transferencias.</p></details>
+      <p>Escríbenos por WhatsApp (botón más abajo). Revisamos tu rifa, la publicamos y configuramos {% if is_usdt %}tu wallet para recibir los pagos{% else %}tu cuenta para recibir las transferencias{% endif %}.</p></details>
   </div>
 </section>
 
@@ -147,7 +174,7 @@
     </div>
     <div class="promo__cta">
       <a class="btn btn--gold btn--lg" target="_blank" rel="noopener"
-         href="https://wa.me/{{ config.promo_whatsapp }}?text=Hola,%20quiero%20publicar%20mi%20rifa%20en%20Chile%20Raffle">Escribir por WhatsApp</a>
+         href="https://wa.me/{{ config.promo_whatsapp }}?text=Hola,%20quiero%20publicar%20mi%20rifa%20en%20{% if is_usdt %}Rifas%20USDT{% else %}Chile%20Raffle{% endif %}">Escribir por WhatsApp</a>
       <span class="promo__number">{{ config.promo_whatsapp_display }}</span>
     </div>
   </div>

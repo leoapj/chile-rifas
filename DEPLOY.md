@@ -81,3 +81,13 @@ Render gratis apaga el servicio tras 15 min sin visitas (tarda ~1 min en despert
 - **Neon:** 1 GB y 100 horas de cómputo al mes; no caduca.
 - **Brevo:** 300 correos al día.
 - Con ventas reales conviene pasar Render a un plan de pago.
+
+## Añadir el mercado USDT (una sola vez)
+
+1. `git add . && git commit -m "Mercado USDT" && git push` — Render despliega y corre la migración sola.
+2. Entra a `/usdt/moderar/` con tu superusuario.
+3. **Configuración**: pon el «Correo para avisos» USDT (empieza vacío).
+4. **Wallets**: agrega tu dirección BEP20.
+5. **Rifas > Nueva rifa**: crea una rifa USDT y asígnale la wallet.
+6. **Moderadores**: crea los moderadores de cada mercado.
+No se necesitan variables nuevas.

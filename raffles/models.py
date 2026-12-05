@@ -9,6 +9,12 @@ Modelos:
     - Ticket: cada número de una rifa y su estado.
     - Payment: una compra (uno o varios tickets) y su comprobante de transferencia.
 
+Mercados (dos experiencias separadas en el mismo sistema):
+    - Market.CHILE ("cl"):  rifas en CLP, pago por transferencia bancaria.   Sitio en "/"      · panel en /moderar/
+    - Market.USDT  ("usdt"): rifas en USDT (red BEP20), pago a una wallet.     Sitio en "/usdt/" · panel en /usdt/moderar/
+    Cada rifa pertenece a UN mercado; configuración, cuentas/wallets, pagos y avisos se separan por mercado.
+    StaffProfile decide a qué paneles puede entrar cada moderador (quien no tiene acceso recibe 404).
+
 Flujo de un pago:
     PENDING --(admin confirma)--> COMPLETED   (tickets -> PAID)
     PENDING --(admin rechaza)---> FAILED      (tickets liberados)
@@ -16,14 +22,31 @@ Flujo de un pago:
     EXPIRED --(admin confirma, si los tickets siguen libres)--> COMPLETED
 """
 
+import re
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
 from .services import notifications
+
+
+class Market(models.TextChoices):
+    CHILE = "cl", "Chile (CLP)"
+    USDT = "usdt", "USDT (BEP20)"
+
+
+EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
+
+
+def validate_evm_address(value: str) -> None:
+    if not EVM_ADDRESS_RE.match(value or ""):
+        raise ValidationError("Dirección BEP20 inválida: debe empezar con 0x y tener 42 caracteres.")
 
 
 class PaymentStateError(Exception):
@@ -31,7 +54,12 @@ class PaymentStateError(Exception):
 
 
 class SiteConfiguration(models.Model):
-    """Configuración global del sitio (singleton: siempre pk=1), editable en el Admin."""
+    """
+    Configuración editable en el Admin. Una fila POR MERCADO (Chile pk=1, USDT pk=2), cada una con su
+    propio correo de avisos, WhatsApp y tiempos.
+    """
+
+    market = models.CharField(max_length=10, choices=Market.choices, default=Market.CHILE, unique=True, editable=False)
 
     ticket_reservation_minutes = models.PositiveIntegerField(
         default=30,
@@ -61,10 +89,11 @@ class SiteConfiguration(models.Model):
         verbose_name="WhatsApp para publicar rifas",
         help_text="Solo dígitos con código de país. Aparece en la portada en 'Publica tu rifa aquí'. Si lo dejas vacío, la sección se oculta.",
     )
-    admin_notification_email = models.EmailField(
+    admin_notification_email = models.CharField(
+        max_length=300,
         blank=True,
         verbose_name="Correo para avisos",
-        help_text="Aquí te llega un aviso cuando un comprador envía su comprobante (para que valides) y cuando una rifa se llena. Cámbialo cuando quieras.",
+        help_text="Aquí te llega un aviso cuando un comprador envía su comprobante (para que valides) y cuando una rifa se llena. Puedes poner hasta 5 correos separados por coma.",
     )
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -73,10 +102,18 @@ class SiteConfiguration(models.Model):
         verbose_name_plural = "Configuración del sitio"
 
     def __str__(self):
-        return "Configuración del sitio"
+        return f"Configuración del sitio ({self.get_market_display()})"
+
+    def clean(self):
+        from .services.notifications import parse_emails
+
+        try:
+            parse_emails(self.admin_notification_email)
+        except ValueError as exc:
+            raise ValidationError({"admin_notification_email": str(exc)})
 
     def save(self, *args, **kwargs):
-        self.pk = 1
+        self.pk = 1 if self.market == Market.CHILE else 2
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -91,10 +128,13 @@ class SiteConfiguration(models.Model):
         return f"+{n}" if n else ""
 
     @classmethod
-    def load(cls) -> "SiteConfiguration":
-        obj, _ = cls.objects.get_or_create(
-            pk=1, defaults={"ticket_reservation_minutes": settings.TICKET_RESERVATION_MINUTES}
-        )
+    def load(cls, market: str = Market.CHILE) -> "SiteConfiguration":
+        """Configuración del mercado indicado (se crea con valores por defecto la primera vez)."""
+        pk = 1 if market == Market.CHILE else 2
+        defaults = {"market": market, "ticket_reservation_minutes": settings.TICKET_RESERVATION_MINUTES}
+        if market == Market.USDT:
+            defaults["promo_whatsapp"] = ""
+        obj, _ = cls.objects.get_or_create(pk=pk, defaults=defaults)
         return obj
 
 
@@ -129,8 +169,30 @@ class BankAccount(models.Model):
         return f"{self.bank_name} · {self.get_account_type_display()} · {self.account_number}"
 
 
+class CryptoWallet(models.Model):
+    """Wallet donde se recibe USDT por la red BEP20 (BNB Smart Chain). Solo guarda la dirección pública."""
+
+    label = models.CharField(max_length=80, verbose_name="Nombre", help_text="Para reconocerla, ej. «Wallet principal».")
+    address = models.CharField(
+        max_length=42, validators=[validate_evm_address], verbose_name="Dirección BEP20",
+        help_text="Empieza con 0x y tiene 42 caracteres. NUNCA pongas aquí claves privadas ni frases semilla.",
+    )
+    is_active = models.BooleanField(default=True, verbose_name="Visible para los compradores")
+    sort_order = models.PositiveIntegerField(default=0)
+
+    network = "BEP20"
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+        verbose_name = "Wallet USDT"
+        verbose_name_plural = "Wallets USDT"
+
+    def __str__(self):
+        return f"{self.label} · {self.address[:6]}…{self.address[-4:]}"
+
+
 class Raffle(models.Model):
-    """Una rifa. El precio por número se define directamente en pesos chilenos (CLP)."""
+    """Una rifa de UN mercado: en Chile el precio es en CLP; en USDT, en USDT (con decimales)."""
 
     class Status(models.TextChoices):
         DRAFT = "draft", "Borrador"
@@ -152,8 +214,17 @@ class Raffle(models.Model):
         help_text="Cuentas donde los compradores transfieren el dinero de ESTA rifa. Si no eliges ninguna, se muestran tus cuentas generales.",
     )
 
+    market = models.CharField(max_length=10, choices=Market.choices, default=Market.CHILE, db_index=True, editable=False)
+    wallets = models.ManyToManyField(
+        "CryptoWallet", blank=True, related_name="raffles", verbose_name="Wallets para recibir USDT",
+        help_text="Solo rifas USDT. Si no eliges ninguna, se muestran tus wallets generales.",
+    )
     price_clp = models.PositiveIntegerField(
-        verbose_name="Precio por número (CLP)", help_text="En pesos chilenos, sin decimales. Ej. 2000."
+        default=0, verbose_name="Precio por número (CLP)", help_text="En pesos chilenos, sin decimales. Ej. 2000."
+    )
+    price_usdt = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Precio por número (USDT)",
+        help_text="Solo rifas USDT. Ej. 1.50",
     )
     total_tickets = models.PositiveIntegerField(verbose_name="Cantidad total de números")
 
@@ -175,7 +246,41 @@ class Raffle(models.Model):
         verbose_name_plural = "Rifas"
 
     def __str__(self):
-        return f"{self.name} (${self.price_clp:,} CLP)".replace(",", ".")
+        return f"{self.name} ({self.price_display})"
+
+    @property
+    def is_usdt(self) -> bool:
+        return self.market == Market.USDT
+
+    @property
+    def price_display(self) -> str:
+        if self.is_usdt:
+            return f"{(self.price_usdt or 0):.2f} USDT"
+        return f"${self.price_clp:,} CLP".replace(",", ".")
+
+    @property
+    def price_short(self) -> str:
+        """Precio corto para tarjetas: «$2.000» o «1.50 USDT»."""
+        return f"{(self.price_usdt or 0):.2f} USDT" if self.is_usdt else f"${self.price_clp:,}".replace(",", ".")
+
+    @property
+    def price_units(self) -> int:
+        """Precio en la unidad mínima del mercado (CLP enteros o centavos de USDT) para el JavaScript del tablero."""
+        if self.is_usdt:
+            return int(((self.price_usdt or Decimal(0)) * 100).to_integral_value())
+        return self.price_clp
+
+    def get_absolute_url(self) -> str:
+        from django.urls import reverse
+
+        return reverse("usdt-raffle-detail-page" if self.is_usdt else "raffle-detail-page", args=[self.slug])
+
+    def payment_wallets(self):
+        """Wallets que ve el comprador USDT: las de esta rifa; si no tiene, las generales (no ligadas a ninguna rifa)."""
+        own = self.wallets.filter(is_active=True)
+        if own.exists():
+            return own
+        return CryptoWallet.objects.filter(is_active=True, raffles__isnull=True)
 
     def payment_accounts(self):
         """Cuentas que ve el comprador: las de esta rifa; si no tiene, las cuentas generales (no ligadas a ninguna rifa)."""
@@ -289,7 +394,14 @@ class Payment(models.Model):
     tickets = models.ManyToManyField(Ticket, related_name="payments")
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
-    amount = models.PositiveIntegerField(verbose_name="Monto a transferir (CLP)")
+    amount = models.PositiveIntegerField(default=0, verbose_name="Monto a transferir (CLP)")
+    amount_usdt = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="Monto a enviar (USDT)"
+    )
+    tx_hash = models.CharField(
+        max_length=80, null=True, blank=True, unique=True, verbose_name="TXID (hash de la transacción)",
+        help_text="Solo pagos USDT. No puede repetirse en dos compras.",
+    )
 
     buyer_name = models.CharField(max_length=150, verbose_name="Nombre")
     buyer_phone = models.CharField(max_length=30, verbose_name="Teléfono")
@@ -318,7 +430,26 @@ class Payment(models.Model):
         verbose_name_plural = "Pagos"
 
     def __str__(self):
-        return f"{self.reference_code} · ${self.amount:,} CLP · {self.get_status_display()}".replace(",", ".")
+        return f"{self.reference_code} · {self.amount_display} · {self.get_status_display()}"
+
+    @property
+    def market(self) -> str:
+        return self.raffle.market
+
+    @property
+    def is_usdt(self) -> bool:
+        return self.raffle.is_usdt
+
+    @property
+    def amount_display(self) -> str:
+        if self.is_usdt:
+            return f"{(self.amount_usdt or 0):.2f} USDT"
+        return f"${self.amount:,} CLP".replace(",", ".")
+
+    def get_absolute_url(self) -> str:
+        from django.urls import reverse
+
+        return reverse("usdt-payment-status-page" if self.is_usdt else "payment-status-page", args=[self.public_id])
 
     @property
     def reference_code(self) -> str:
@@ -341,7 +472,7 @@ class Payment(models.Model):
 
     def submit_proof(self, buyer_reference: str) -> None:
         """
-        El comprador informa su N° de operación. Si es la primera vez, se
+        El comprador informa su N° de operación (Chile) o el TXID de su transacción (USDT). Si es la primera vez, se
         extiende la reserva `proof_review_hours` para que puedas verificar la
         transferencia sin que los números se liberen mientras tanto.
         """
@@ -351,10 +482,16 @@ class Payment(models.Model):
                 raise PaymentStateError("La reserva ya venció. Si ya transferiste, escríbenos por WhatsApp.")
 
             first_time = payment.proof_submitted_at is None
+            if payment.raffle.is_usdt:
+                tx = buyer_reference.lower()
+                if Payment.objects.filter(tx_hash=tx).exclude(pk=payment.pk).exists():
+                    raise PaymentStateError("Ese TXID ya fue usado en otra compra. Revisa que sea el de TU transacción.")
+                payment.tx_hash = tx
+                buyer_reference = tx
             payment.buyer_reference = buyer_reference
             payment.proof_submitted_at = timezone.now()
             if first_time:
-                hours = SiteConfiguration.load().proof_review_hours
+                hours = SiteConfiguration.load(payment.raffle.market).proof_review_hours
                 new_expiry = timezone.now() + timedelta(hours=hours)
                 payment.expires_at = new_expiry
                 payment.tickets.update(reserved_until=new_expiry)
@@ -416,3 +553,33 @@ class Payment(models.Model):
             payment.save()
             transaction.on_commit(lambda: notifications.notify_buyer_payment_result(payment.pk))
         self.refresh_from_db()
+
+
+class StaffProfile(models.Model):
+    """
+    A qué paneles de moderación puede entrar un usuario. Los superusuarios entran siempre a ambos.
+    Un usuario staff SIN perfil solo accede al panel de Chile (comportamiento anterior).
+    """
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="staff_profile")
+    can_chile = models.BooleanField(default=True, verbose_name="Panel Chile")
+    can_usdt = models.BooleanField(default=False, verbose_name="Panel USDT")
+
+    class Meta:
+        verbose_name = "Acceso de moderador"
+        verbose_name_plural = "Accesos de moderadores"
+
+    def __str__(self):
+        return f"{self.user} → " + ", ".join(m for m, ok in (("Chile", self.can_chile), ("USDT", self.can_usdt)) if ok)
+
+
+def allowed_markets(user) -> set:
+    """Mercados cuyo panel puede usar `user` (conjunto vacío si no es personal autorizado)."""
+    if not (user.is_authenticated and user.is_active and user.is_staff):
+        return set()
+    if user.is_superuser:
+        return {Market.CHILE.value, Market.USDT.value}
+    profile = getattr(user, "staff_profile", None)
+    if profile is None:
+        return {Market.CHILE.value}
+    return {m for m, ok in ((Market.CHILE.value, profile.can_chile), (Market.USDT.value, profile.can_usdt)) if ok}

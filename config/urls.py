@@ -7,7 +7,9 @@ from django.urls import include, path
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("moderar/", include("raffles.mod_urls")),
+    # Dos paneles de moderación independientes (mismo código, distinto mercado).
+    path("moderar/", include(("raffles.mod_urls", "mod"), namespace="mod"), {"market": "cl"}),
+    path("usdt/moderar/", include(("raffles.mod_urls", "mod"), namespace="mod_usdt"), {"market": "usdt"}),
     path("api/", include("raffles.urls")),
     path("", include("raffles.web_urls")),
 ]
